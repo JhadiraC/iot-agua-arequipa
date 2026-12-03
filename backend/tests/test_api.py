@@ -1,304 +1,321 @@
-"""Integration tests for the FastAPI IoT telemetry endpoints."""
+"""Pruebas de integracion completas para el backend FastAPI AUTODEMA 2026 (esquema en espanol)."""
 
 from __future__ import annotations
 
 import csv
+import io
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-
-SAMPLE_CSV_PATH = (
+ALL_STATIONS_CSV = (
     Path(__file__).resolve().parent.parent.parent
     / "data"
     / "processed"
-    / "arequipa_sample_15_stations.csv"
+    / "autodema_2026_all_stations.csv"
 )
 
 
-def _normal_payload(**overrides: object) -> dict[str, object]:
+def _dam_payload(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
-        "watershed": "Camaná",
-        "station_id": "QAroc1",
-        "location": "Quebrada Arocpampa, upstream of the Laguna Huisca Huisca",
-        "latitude": -14.993888,
-        "longitude": -72.300726,
-        "sample_date": "2014-09-02",
-        "water_temp_c": 14.5,
-        "ph": 7.6,
-        "dissolved_oxygen_mg_l": 7.39,
-        "electrical_conductivity_us_cm": 585.0,
+        "fecha": "2026-03-15",
+        "sistema": "Chili",
+        "station_id": "CHILI-EL-PANE",
+        "estacion": "Represa El Pañe",
+        "tipo_estacion": "represa",
+        "vol_util_max_hm3": 97.18,
+        "nivel_embalse_msnm": 4536.2,
+        "volumen_util_hm3": 60.0,
+        "porcentaje_llenado": 61.74,
+        "caudal_ingreso_m3s": None,
+        "caudal_descarga_m3s": 2.5,
+        "precipitacion_mm": 4.2,
+        "evaporacion_mm": None,
     }
     base.update(overrides)
     return base
 
 
-def test_health_endpoint(client: TestClient) -> None:
-    response = client.get("/health")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok", "storage_mode": "local"}
+def _bocatoma_payload(**overrides: object) -> dict[str, object]:
+    base: dict[str, object] = {
+        "fecha": "2026-03-15",
+        "sistema": "Colca",
+        "station_id": "COLCA-TUTI",
+        "estacion": "Bocatoma Tuti",
+        "tipo_estacion": "bocatoma",
+        "vol_util_max_hm3": None,
+        "nivel_embalse_msnm": None,
+        "volumen_util_hm3": None,
+        "porcentaje_llenado": None,
+        "caudal_ingreso_m3s": 14.5,
+        "caudal_descarga_m3s": 11.86,
+        "precipitacion_mm": 0.0,
+        "evaporacion_mm": None,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_health_and_cloud_metrics(client: TestClient) -> None:
+    health = client.get("/health")
+    assert health.status_code == 200
+    assert health.json() == {"status": "ok", "storage_mode": "local"}
+
+    metrics_resp = client.get("/api/v1/cloud-metrics")
+    assert metrics_resp.status_code == 200
+    data = metrics_resp.json()
+    assert data["storage_mode"] == "local"
+    assert data["total_requests"] >= 1
+    assert data["server_errors_5xx"] == 0
+    assert data["availability_percentage"] == 100.0
+    assert data["avg_latency_ms"] >= 0.0
+    assert data["p95_latency_ms"] >= 0.0
 
 
 def test_ingest_requires_valid_api_key(client: TestClient) -> None:
-    payload = _normal_payload()
-
-    missing = client.post("/api/v1/telemetry", json=payload)
-    assert missing.status_code == 401
-
-    wrong = client.post(
-        "/api/v1/telemetry",
-        json=payload,
-        headers={"X-API-KEY": "wrong-key"},
+    assert client.post("/api/v1/telemetry", json=_dam_payload()).status_code == 401
+    assert (
+        client.post(
+            "/api/v1/telemetry",
+            json=_dam_payload(),
+            headers={"X-API-KEY": "wrong-key"},
+        ).status_code
+        == 401
     )
-    assert wrong.status_code == 401
 
 
 def test_ingest_normal_and_alert_telemetry(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
-    normal_resp = client.post(
+    # Auto-calculo de porcentaje_llenado
+    ok_resp = client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(),
+        json=_dam_payload(porcentaje_llenado=None),
         headers=auth_headers,
     )
-    assert normal_resp.status_code == 201
-    normal_data = normal_resp.json()
-    assert normal_data["id"]
-    assert normal_data["ingested_at"].endswith("Z")
-    assert normal_data["is_alert"] is False
-    assert normal_data["alert_reasons"] == []
+    assert ok_resp.status_code == 201
+    ok_data = ok_resp.json()
+    assert ok_data["porcentaje_llenado"] == 61.74
+    assert ok_data["is_alert"] is False
+    assert ok_data["alert_severity"] == "NORMAL"
 
-    alert_resp = client.post(
+    # Alerta critica (< 25%) + precipitacion intensa (>= 15 mm)
+    crit_resp = client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Chili",
-            station_id="QAñas1",
-            location="Quebrada Añashuayco",
-            latitude=-16.42553,
-            longitude=-71.675134,
-            sample_date="2018-04-04",
-            water_temp_c=19.7,
-            ph=9.3,
-            dissolved_oxygen_mg_l=3.2,
-            electrical_conductivity_us_cm=3100.0,
+        json=_dam_payload(
+            station_id="CHILI-DIQUE-ESPANOLES",
+            estacion="Represa Dique los Españoles",
+            vol_util_max_hm3=9.09,
+            nivel_embalse_msnm=4417.0,
+            volumen_util_hm3=1.5,
+            porcentaje_llenado=None,
+            precipitacion_mm=18.5,
         ),
         headers=auth_headers,
     )
-    assert alert_resp.status_code == 201
-    alert_data = alert_resp.json()
-    assert alert_data["is_alert"] is True
-    assert len(alert_data["alert_reasons"]) == 3
+    assert crit_resp.status_code == 201
+    crit_data = crit_resp.json()
+    assert crit_data["is_alert"] is True
+    assert crit_data["alert_severity"] == "CRITICA"
+    assert set(crit_data["alert_codes"]) == {
+        "VOLUMEN_CRITICO_BAJO",
+        "PRECIPITACION_INTENSA",
+    }
 
 
 @pytest.mark.parametrize(
-    ("field", "bad_value"),
+    "bad_overrides",
     [
-        ("water_temp_c", 449.1),
-        ("water_temp_c", -1.0),
-        ("ph", 32.56),
-        ("ph", -0.5),
-        ("dissolved_oxygen_mg_l", 717.0),
-        ("electrical_conductivity_us_cm", 0.0),
-        ("electrical_conductivity_us_cm", -10.0),
-        ("latitude", -95.0),
-        ("longitude", 190.0),
+        {"nivel_embalse_msnm": 441.42},
+        {"nivel_embalse_msnm": 41485.54},
+        {
+            "station_id": "CHILI-DIQUE-ESPANOLES",
+            "estacion": "Represa Dique los Españoles",
+            "vol_util_max_hm3": 9.09,
+            "volumen_util_hm3": 95386.0,
+            "porcentaje_llenado": None,
+        },
+        {"caudal_descarga_m3s": -2.5},
     ],
 )
-def test_ingest_rejects_physical_anomalies(
+def test_physical_anomalies_return_422_and_combine_with_anomalies_csv(
     client: TestClient,
     auth_headers: dict[str, str],
-    field: str,
-    bad_value: float,
+    bad_overrides: dict[str, object],
 ) -> None:
     resp = client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(**{field: bad_value}),
+        json=_dam_payload(**bad_overrides),
         headers=auth_headers,
     )
     assert resp.status_code == 422
 
+    anomalies = client.get("/api/v1/anomalies").json()
+    # 23 anomalias reales desde data/processed/anomalies_2026.csv + 1 rechazada en vivo
+    assert anomalies["etl_anomalies_count"] == 23
+    assert anomalies["live_anomalies_count"] == 1
+    assert anomalies["total_anomalies"] == 24
+    assert anomalies["anomalies"][0]["source"] == "live_api"
 
-def test_list_telemetry_filters_and_ordering(
+
+def test_list_telemetry_stations_summary_and_csv_export(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
     client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(watershed="Camaná", station_id="QAroc1", ph=7.5),
+        json=_dam_payload(fecha="2026-01-10", volumen_util_hm3=50.0, porcentaje_llenado=51.45),
         headers=auth_headers,
     )
     client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(watershed="Camaná", station_id="RAnda1", ph=9.02),
+        json=_dam_payload(
+            sistema="Colca",
+            station_id="COLCA-CONDOROMA",
+            estacion="Represa Condoroma",
+            fecha="2026-01-11",
+            vol_util_max_hm3=261.132,
+            nivel_embalse_msnm=4133.5,
+            volumen_util_hm3=130.5,
+            porcentaje_llenado=49.97,
+            caudal_ingreso_m3s=3.2,
+            caudal_descarga_m3s=9.5,
+        ),
         headers=auth_headers,
     )
     client.post(
         "/api/v1/telemetry",
-        json=_normal_payload(watershed="Chili", station_id="RChil4", ph=7.9),
+        json=_bocatoma_payload(fecha="2026-01-11", precipitacion_mm=19.0),
         headers=auth_headers,
     )
 
-    all_records = client.get("/api/v1/telemetry").json()
-    assert len(all_records) == 3
-    # Most recent reading first
-    assert all_records[0]["station_id"] == "RChil4"
-
-    camana_only = client.get("/api/v1/telemetry", params={"watershed": "Camaná"}).json()
-    assert len(camana_only) == 2
-    assert all(r["watershed"] == "Camaná" for r in camana_only)
-
-    station_only = client.get(
-        "/api/v1/telemetry", params={"station_id": "QAroc1"}
-    ).json()
-    assert len(station_only) == 1
-    assert station_only[0]["station_id"] == "QAroc1"
+    colca_all = client.get("/api/v1/telemetry", params={"sistema": "Colca"}).json()
+    assert len(colca_all) == 2
 
     alerts_only = client.get("/api/v1/telemetry", params={"only_alerts": True}).json()
     assert len(alerts_only) == 1
-    assert alerts_only[0]["station_id"] == "RAnda1"
-    assert alerts_only[0]["is_alert"] is True
+    assert alerts_only[0]["station_id"] == "COLCA-TUTI"
 
-    limited = client.get("/api/v1/telemetry", params={"limit": 2}).json()
-    assert len(limited) == 2
-
-
-def test_stations_upsert_and_coordinate_preservation(
-    client: TestClient, auth_headers: dict[str, str]
-) -> None:
-    # First reading with coordinates and normal state
-    client.post(
-        "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Tambo",
-            station_id="RTamb1",
-            latitude=-17.0,
-            longitude=-71.5,
-            ph=7.5,
-            sample_date="2015-08-01",
-        ),
-        headers=auth_headers,
-    )
-    # Second reading for same station without coordinates and with alert
-    client.post(
-        "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Tambo",
-            station_id="RTamb1",
-            latitude=None,
-            longitude=None,
-            ph=9.1,
-            sample_date="2015-09-01",
-        ),
-        headers=auth_headers,
-    )
-
-    stations = client.get("/api/v1/stations", params={"watershed": "Tambo"}).json()
-    assert len(stations) == 1
-    station = stations[0]
-    assert station["document_id"] == "Tambo_RTamb1"
-    assert station["latitude"] == -17.0
-    assert station["longitude"] == -71.5
-    assert station["last_reading"]["sample_date"] == "2015-09-01"
-    assert station["last_reading"]["ph"] == 9.1
-    assert station["is_alert"] is True
-
-
-def test_summary_empty_and_populated(
-    client: TestClient, auth_headers: dict[str, str]
-) -> None:
-    empty_resp = client.get("/api/v1/summary")
-    assert empty_resp.status_code == 200
-    assert empty_resp.json() == {
-        "total_readings": 0,
-        "total_stations": 0,
-        "total_alerts": 0,
-        "alert_percentage": 0.0,
-        "by_watershed": [],
-    }
-
-    # Two readings on Camaná (1 station, 1 alert) + one normal reading on Chili
-    client.post(
-        "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Camaná",
-            station_id="QAroc1",
-            water_temp_c=14.0,
-            ph=7.5,
-            dissolved_oxygen_mg_l=7.0,
-            electrical_conductivity_us_cm=500.0,
-        ),
-        headers=auth_headers,
-    )
-    client.post(
-        "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Camaná",
-            station_id="QAroc1",
-            water_temp_c=16.0,
-            ph=9.5,
-            dissolved_oxygen_mg_l=5.0,
-            electrical_conductivity_us_cm=700.0,
-        ),
-        headers=auth_headers,
-    )
-    client.post(
-        "/api/v1/telemetry",
-        json=_normal_payload(
-            watershed="Chili",
-            station_id="RChil4",
-            water_temp_c=18.0,
-            ph=8.0,
-            dissolved_oxygen_mg_l=8.0,
-            electrical_conductivity_us_cm=300.0,
-        ),
-        headers=auth_headers,
-    )
+    represas = client.get("/api/v1/stations", params={"tipo_estacion": "represa"}).json()
+    assert len(represas) == 2
 
     summary = client.get("/api/v1/summary").json()
-    assert summary["total_readings"] == 3
-    assert summary["total_stations"] == 2
-    assert summary["total_alerts"] == 1
-    assert summary["alert_percentage"] == 33.33
-    assert len(summary["by_watershed"]) == 2
+    assert summary["total_lecturas"] == 3
+    assert summary["total_estaciones"] == 3
+    assert summary["represas_count"] == 2
+    assert summary["bocatomas_count"] == 1
+    assert summary["total_alertas"] == 1
+    assert summary["volumen_util_actual_hm3"] == pytest.approx(180.5, rel=1e-3)
 
-    camana = next(w for w in summary["by_watershed"] if w["watershed"] == "Camaná")
-    assert camana["total_readings"] == 2
-    assert camana["total_alerts"] == 1
-    assert camana["alert_percentage"] == 50.0
-    assert camana["avg_water_temp_c"] == 15.0
-    assert camana["avg_ph"] == 8.5
-    assert camana["avg_dissolved_oxygen_mg_l"] == 6.0
-    assert camana["avg_electrical_conductivity_us_cm"] == 600.0
+    csv_resp = client.get("/api/v1/export/csv", params={"sistema": "Colca"})
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers["content-type"]
+    rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+    assert len(rows) == 2
+    assert all(r["sistema"] == "Colca" for r in rows)
 
 
-def test_etl_sample_csv_compatibility(
+def test_critical_days_and_autonomy_180_day_curve(
     client: TestClient, auth_headers: dict[str, str]
 ) -> None:
-    """Verify rows from Fase 1 ETL sample CSV ingest cleanly into Fase 2 API."""
-    assert SAMPLE_CSV_PATH.exists(), f"Missing ETL sample file: {SAMPLE_CSV_PATH}"
+    # Dique los Espanoles en estado critico (< 25%) 2 de 2 dias
+    for day, vol in [("2026-01-01", 1.2), ("2026-01-02", 1.4)]:
+        client.post(
+            "/api/v1/telemetry",
+            json=_dam_payload(
+                station_id="CHILI-DIQUE-ESPANOLES",
+                estacion="Represa Dique los Españoles",
+                fecha=day,
+                vol_util_max_hm3=9.09,
+                nivel_embalse_msnm=4417.0,
+                volumen_util_hm3=vol,
+                porcentaje_llenado=round(vol / 9.09 * 100.0, 2),
+                caudal_descarga_m3s=0.5,
+            ),
+            headers=auth_headers,
+        )
 
-    with SAMPLE_CSV_PATH.open("r", encoding="utf-8-sig", newline="") as fh:
-        rows = list(csv.DictReader(fh))[:10]
+    # El Pane estable (~72% llenado, 2.0 m3/s descarga)
+    for day, vol in [("2026-01-01", 68.0), ("2026-01-02", 70.0)]:
+        client.post(
+            "/api/v1/telemetry",
+            json=_dam_payload(
+                station_id="CHILI-EL-PANE",
+                estacion="Represa El Pañe",
+                fecha=day,
+                vol_util_max_hm3=97.18,
+                nivel_embalse_msnm=4538.0,
+                volumen_util_hm3=vol,
+                porcentaje_llenado=round(vol / 97.18 * 100.0, 2),
+                caudal_descarga_m3s=2.0,
+            ),
+            headers=auth_headers,
+        )
 
-    assert len(rows) == 10
+    crit = client.get("/api/v1/analytics/critical-days").json()
+    assert crit["total_represas"] == 2
+    assert crit["total_dias_criticos"] == 2
+    assert crit["ranking"][0]["station_id"] == "CHILI-DIQUE-ESPANOLES"
+    assert crit["ranking"][0]["rank"] == 1
+
+    # Simular autonomia para CHILI-EL-PANE con +100% demanda y estiaje sin aportes
+    sim_resp = client.post(
+        "/api/v1/analytics/simulate-autonomy",
+        json={
+            "station_id": "CHILI-EL-PANE",
+            "demand_increase_pct": 100.0,
+            "dry_season_no_inflow": True,
+            "critical_threshold_pct": 25.0,
+            "horizon_days": 180,
+        },
+    )
+    assert sim_resp.status_code == 200
+    sim = sim_resp.json()
+    assert sim["station_id"] == "CHILI-EL-PANE"
+    # Base 2.0 m3/s * (1 + 1.0) = 4.0 m3/s -> 4.0 * 0.0864 = 0.3456 Hm3/dia
+    assert sim["consumo_diario_hm3"] == pytest.approx(0.3456, abs=1e-4)
+    # 70.0 Hm3 / 0.3456 = 202.5 dias hasta agotamiento; curva de 181 puntos (dias 0..180)
+    assert sim["dias_hasta_agotamiento"] == pytest.approx(202.5, abs=0.2)
+    assert sim["dias_hasta_umbral_critico"] is not None
+    assert len(sim["serie_proyectada"]) == 181
+    assert sim["serie_proyectada"][0]["dia"] == 0
+    assert sim["serie_proyectada"][-1]["dia"] == 180
+    assert sim["serie_proyectada"][0]["volumen_util_hm3"] > sim["serie_proyectada"][-1]["volumen_util_hm3"]
+
+
+def test_autodema_2026_all_stations_csv_compatibility(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    """Verifica ingesta real desde data/processed/autodema_2026_all_stations.csv."""
+    assert ALL_STATIONS_CSV.exists(), f"Falta CSV de Fase 1: {ALL_STATIONS_CSV}"
+
+    with ALL_STATIONS_CSV.open("r", encoding="utf-8-sig", newline="") as fh:
+        rows = list(csv.DictReader(fh))[:15]
+
+    assert len(rows) == 15
+
+    def _opt(val: str | None) -> float | None:
+        return float(val) if val not in (None, "") else None
+
     for row in rows:
         payload = {
-            "watershed": row["watershed"],
+            "fecha": row["fecha"],
+            "sistema": row["sistema"],
             "station_id": row["station_id"],
-            "location": row["location"],
-            "latitude": float(row["latitude"]) if row["latitude"] else None,
-            "longitude": float(row["longitude"]) if row["longitude"] else None,
-            "sample_date": row["sample_date"],
-            "water_temp_c": float(row["water_temp_c"]),
-            "ph": float(row["ph"]),
-            "dissolved_oxygen_mg_l": float(row["dissolved_oxygen_mg_l"]),
-            "electrical_conductivity_us_cm": float(
-                row["electrical_conductivity_us_cm"]
-            ),
+            "estacion": row["estacion"],
+            "tipo_estacion": row["tipo_estacion"],
+            "vol_util_max_hm3": _opt(row["vol_util_max_hm3"]),
+            "nivel_embalse_msnm": _opt(row["nivel_embalse_msnm"]),
+            "volumen_util_hm3": _opt(row["volumen_util_hm3"]),
+            "porcentaje_llenado": _opt(row["porcentaje_llenado"]),
+            "caudal_ingreso_m3s": _opt(row["caudal_ingreso_m3s"]),
+            "caudal_descarga_m3s": _opt(row["caudal_descarga_m3s"]),
+            "precipitacion_mm": _opt(row["precipitacion_mm"]),
+            "evaporacion_mm": _opt(row["evaporacion_mm"]),
         }
         resp = client.post("/api/v1/telemetry", json=payload, headers=auth_headers)
-        assert resp.status_code == 201
+        assert resp.status_code == 201, f"Fallo en fila {row}: {resp.text}"
 
     summary = client.get("/api/v1/summary").json()
-    assert summary["total_readings"] == 10
-    assert summary["total_stations"] >= 1
+    assert summary["total_lecturas"] == 15
+    assert summary["total_estaciones"] >= 8

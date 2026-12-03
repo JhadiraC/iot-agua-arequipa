@@ -1,48 +1,44 @@
 /*
- * Wokwi ESP32 Sketch - Monitoreo IoT de Calidad del Agua (Arequipa, Perú)
+ * Wokwi ESP32 Sketch - Monitoreo Hidraulico SIMHEI AUTODEMA 2026 (Arequipa, Peru)
  *
- * Simula un nodo ESP32 (Estación QAñas1 - Cuenca Chili, Quebrada Añashuayco)
- * enviando lecturas reales del dataset Rymes et al. (2024) vía HTTP POST
- * hacia el backend serverless en Google Cloud Run.
+ * Nodo simulado: CHILI-EL-PANE (Represa El Pañe - Sistema Chili, Vol. Util Max 97.18 Hm3)
+ * Envia lecturas reales de 2026 via HTTP POST al endpoint serverless /api/v1/telemetry.
  *
  * Instrucciones en Wokwi (https://wokwi.com):
  *  1. Crea un proyecto "ESP32" (Arduino).
  *  2. Copia este sketch en sketch.ino.
- *  3. Reemplaza API_ENDPOINT con tu URL pública de Cloud Run y
- *     IOT_API_KEY con la clave configurada en Secret Manager.
- *  4. Inicia la simulación y observa el Serial Monitor (115200 baudios).
+ *  3. Reemplaza API_ENDPOINT con tu URL de Cloud Run y IOT_API_KEY con tu clave.
+ *  4. Inicia la simulacion y observa el Serial Monitor (115200 baudios).
  */
 
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <WiFiClientSecure.h>
 
-// Red WiFi virtual de Wokwi
-const char* WIFI_SSID = "Wokwi-GUEST";
+const char* WIFI_SSID     = "Wokwi-GUEST";
 const char* WIFI_PASSWORD = "";
 
 // Configurar antes de ejecutar (NUNCA subir claves reales a GitHub)
 const char* API_ENDPOINT = "https://YOUR-CLOUD-RUN-SERVICE.run.app/api/v1/telemetry";
 const char* IOT_API_KEY  = "REPLACE_WITH_YOUR_IOT_API_KEY";
 
-const unsigned long SEND_INTERVAL_MS = 10000; // 10 segundos entre lecturas
+const unsigned long SEND_INTERVAL_MS = 10000; // 10 segundos
 
-struct WaterSample {
-  const char* sample_date;
-  float water_temp_c;
-  float ph;
-  float dissolved_oxygen_mg_l;
-  float electrical_conductivity_us_cm;
+struct DamSample {
+  const char* fecha;
+  float nivel_embalse_msnm;
+  float volumen_util_hm3;
+  float caudal_descarga_m3s;
+  float precipitacion_mm;
 };
 
-// Lecturas reales de la estación QAñas1 (Cuenca Chili) de data/processed/arequipa_sample_15_stations.csv
-// Incluye lecturas normales y una lectura con pH > 8.5 (alerta)
-const WaterSample SAMPLES[] = {
-  {"2010-10-21", 21.50f, 8.34f, 7.33f, 1350.0f},
-  {"2011-12-07", 21.10f, 9.00f, 5.74f, 1373.0f}, // Alerta: pH alto (> 8.5)
-  {"2013-03-06", 23.80f, 8.04f, 6.88f,  821.0f},
-  {"2017-09-26", 18.80f, 9.01f, 7.28f, 1315.0f}, // Alerta: pH alto (> 8.5)
-  {"2019-08-26", 18.90f, 8.21f, 7.90f, 1305.0f}
+// Lecturas reales 2026 de Represa El Pañe (CHILI-EL-PANE, Vol. Util Max 97.18 Hm3)
+const DamSample SAMPLES[] = {
+  {"2026-01-01", 4533.50f, 36.50f, 0.03f,  5.90f},
+  {"2026-01-13", 4533.61f, 37.76f, 0.03f, 24.60f}, // Alerta ADVERTENCIA: precipitacion >= 15 mm
+  {"2026-04-01", 4537.10f, 71.20f, 1.50f,  2.10f},
+  {"2026-09-15", 4535.20f, 52.40f, 3.20f,  0.00f},
+  {"2026-12-03", 4533.80f, 39.40f, 2.80f,  1.20f}
 };
 const size_t NUM_SAMPLES = sizeof(SAMPLES) / sizeof(SAMPLES[0]);
 size_t currentIndex = 0;
@@ -56,33 +52,34 @@ void connectWiFi() {
     Serial.print(".");
   }
   Serial.println();
-  Serial.print("WiFi conectado. IP local: ");
+  Serial.print("WiFi conectado. IP: ");
   Serial.println(WiFi.localIP());
 }
 
-String buildPayload(const WaterSample& s) {
+String buildPayload(const DamSample& s) {
+  float pct = (s.volumen_util_hm3 / 97.18f) * 100.0f;
   String json = "{";
-  json += "\"watershed\":\"Chili\",";
-  json += "\"station_id\":\"QAñas1\",";
-  json += "\"location\":\"Quebrada Añashuayco\",";
-  json += "\"latitude\":-16.42553,";
-  json += "\"longitude\":-71.675134,";
-  json += "\"sample_date\":\"" + String(s.sample_date) + "\",";
-  json += "\"water_temp_c\":" + String(s.water_temp_c, 2) + ",";
-  json += "\"ph\":" + String(s.ph, 2) + ",";
-  json += "\"dissolved_oxygen_mg_l\":" + String(s.dissolved_oxygen_mg_l, 2) + ",";
-  json += "\"electrical_conductivity_us_cm\":" + String(s.electrical_conductivity_us_cm, 2);
+  json += "\"fecha\":\"" + String(s.fecha) + "\",";
+  json += "\"sistema\":\"Chili\",";
+  json += "\"station_id\":\"CHILI-EL-PANE\",";
+  json += "\"estacion\":\"Represa El Pañe\",";
+  json += "\"tipo_estacion\":\"represa\",";
+  json += "\"vol_util_max_hm3\":97.18,";
+  json += "\"nivel_embalse_msnm\":" + String(s.nivel_embalse_msnm, 2) + ",";
+  json += "\"volumen_util_hm3\":" + String(s.volumen_util_hm3, 2) + ",";
+  json += "\"porcentaje_llenado\":" + String(pct, 2) + ",";
+  json += "\"caudal_descarga_m3s\":" + String(s.caudal_descarga_m3s, 2) + ",";
+  json += "\"precipitacion_mm\":" + String(s.precipitacion_mm, 2);
   json += "}";
   return json;
 }
 
-void sendTelemetry(const WaterSample& sample) {
+void sendTelemetry(const DamSample& sample) {
   if (WiFi.status() != WL_CONNECTED) {
     connectWiFi();
   }
 
   WiFiClientSecure client;
-  // Para demostración educativa en Wokwi (en producción usar certificado CA raíz)
   client.setInsecure();
 
   HTTPClient http;
@@ -99,21 +96,19 @@ void sendTelemetry(const WaterSample& sample) {
   int httpCode = http.POST(payload);
   unsigned long latencyMs = millis() - startMs;
 
-  Serial.print("[ESP32 QAñas1] Fecha=");
-  Serial.print(sample.sample_date);
-  Serial.print(" | pH=");
-  Serial.print(sample.ph, 2);
-  Serial.print(" | HTTP=");
+  Serial.print("[ESP32 CHILI-EL-PANE] Fecha=");
+  Serial.print(sample.fecha);
+  Serial.print(" | Vol=");
+  Serial.print(sample.volumen_util_hm3, 2);
+  Serial.print(" Hm3 | HTTP=");
   Serial.print(httpCode);
   Serial.print(" | Latencia=");
   Serial.print(latencyMs);
   Serial.println(" ms");
 
   if (httpCode > 0) {
-    Serial.print("Respuesta: ");
     Serial.println(http.getString());
   } else {
-    Serial.print("Error HTTP: ");
     Serial.println(http.errorToString(httpCode));
   }
 
@@ -123,7 +118,7 @@ void sendTelemetry(const WaterSample& sample) {
 void setup() {
   Serial.begin(115200);
   delay(1000);
-  Serial.println("=== Nodo ESP32 - Monitoreo Calidad de Agua Arequipa ===");
+  Serial.println("=== Nodo ESP32 CHILI-EL-PANE | SIMHEI AUTODEMA 2026 ===");
   connectWiFi();
 }
 

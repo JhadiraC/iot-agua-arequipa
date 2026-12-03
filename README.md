@@ -1,19 +1,43 @@
-# Sistema IoT Serverless de Monitoreo de Calidad del Agua — Arequipa, Perú
+# SIMHEI – AUTODEMA 2026 | Sistema IoT Serverless de Monitoreo Hídrico (Arequipa)
 
-Proyecto final del curso **Servicios Cloud** basado en la **Idea 4: Sistema IoT con backend serverless**. Simula 15 nodos ESP32 enviando telemetría ambiental real de las **5 cuencas hidrográficas de Arequipa** (Camaná, Chili, Ocoña, Tambo y Yauca; dataset Rymes et al., *Data in Brief*, 2024) hacia una API en **Google Cloud Run** conectada a **Cloud Firestore**, con un **dashboard web en React** y **pruebas de carga con Locust**.
+Proyecto final del curso **Servicios Cloud** basado en la **Idea 4: Sistema IoT con backend serverless**. Procesa los **24 reportes Excel oficiales de todo el año 2026** del portal **SIMHEI – AUTODEMA** (sistemas regulados **Chili** y **Colca**, Arequipa, Perú), alineado con el artículo científico de **Alvarez Cabana et al. (*Environments*, MDPI, julio 2026)** sobre vulnerabilidad hídrica y *Critical-Storage Days* en la Represa El Pañe.
 
 ---
 
-## Arquitectura
+## Arquitectura del Sistema
 
 ```mermaid
 flowchart LR
-    A["Nodos ESP32 Simulados\n(simulator/esp32_simulator.py\n+ Wokwi sketch.ino)"] -->|"HTTPS POST /api/v1/telemetry\nHeader: X-API-KEY"| B["Backend Serverless\nFastAPI + Uvicorn\n(Google Cloud Run)"]
-    B -->|"Secret Manager"| S["IOT_API_KEY"]
-    B -->|"Escritura + Upsert"| C[("Cloud Firestore\n• telemetry\n• stations")]
-    D["Dashboard Web\nReact + Vite + Tailwind + Recharts"] -->|"HTTPS GET\n/summary, /stations, /telemetry"| B
-    E["Pruebas de Carga\nLocust (5 / 50 / 200 sensores)"] -->|"POST/GET"| B
+    A["Nodos ESP32 Simulados\n(simulator/esp32_simulator.py\n+ Wokwi CHILI-EL-PANE)"] -->|"HTTPS POST /api/v1/telemetry\nHeader: X-API-KEY"| B["Backend Serverless\nFastAPI + Pydantic v2\n(Google Cloud Run / Local)"]
+    B -->|"Validacion fisica HTTP 422"| AN[("Auditoria de Anomalias\nanomalies + anomalies_2026.csv")]
+    B -->|"Escritura + Upsert"| C[("Cloud Firestore / SQLite\n• telemetry\n• stations")]
+    B -->|"Middleware Observabilidad"| M["/api/v1/cloud-metrics\n(avg, p95, % disponibilidad)"]
+    D["Dashboard Web Modo Claro\nReact + Vite + Tailwind + Recharts\n(5 Pestanas)"] -->|"HTTPS GET/POST"| B
+    E["Pruebas de Carga\nLocust (5 / 50 / 200 nodos)"] -->|"POST/GET"| B
 ```
+
+---
+
+## Valor Diferencial frente al Portal SIMHEI – AUTODEMA
+
+| Capacidad | Portal tradicional SIMHEI – AUTODEMA | Nuestra Plataforma Serverless (2026) |
+| --- | --- | --- |
+| **Formato de datos** | 24 archivos Excel mensuales separados con celdas combinadas y errores de tipeo (`Caudal ?Recibido`, `Total Sist.`) | Pipeline ETL automatizado (`3,681` filas limpias en formato largo + API REST + descarga CSV) |
+| **Auditoría de calidad de datos** | Publica valores corruptos sin alerta (ej. `441.42 m.s.n.m.`, `41485.54 m.s.n.m.`, `95,386 Hm³`) | Detecta y separa **`23` anomalías reales** en `anomalies_2026.csv` + rechaza en vivo con **`HTTP 422`** |
+| **Alertas tempranas** | Tablas estáticas sin semáforo | Motor automático: `CRITICA` (`< 25%`), `ADVERTENCIA` (`≥ 95%` rebose o `≥ 15 mm` lluvia) |
+| **Vulnerabilidad hídrica** | No calcula días críticos ni ranking | Endpoint `GET /api/v1/analytics/critical-days` (*Critical-Storage Days* 2026 y ranking por represa) |
+| **Simulación “Qué pasa si”** | No disponible | `POST /api/v1/analytics/simulate-autonomy` (curva determinística hasta `180` días para `+0%`, `+25%`, `+50%`, `+100%` demanda y estiaje) |
+| **Observabilidad Cloud** | No expone métricas SRE | Middleware en vivo (`GET /api/v1/cloud-metrics`: latencia prom./p50/p95, errores y `%` disponibilidad) |
+
+---
+
+## Resumen del Dataset Real 2026 (Fase 1 — ETL)
+
+Ejecución de `etl/clean_autodema_2026.py` sobre los **24 archivos `.xlsx`** de `data/raw/` (`2026-01-01` al `2026-12-03`, `337` días únicos):
+- **Filas limpias totales** (`data/processed/autodema_2026_all_stations.csv`): **`3,681`** (`Chili`: `2,337` · `Colca`: `1,344`)
+- **Estaciones detectadas (`11`)**: **`8` represas** (`2,673` filas en `autodema_2026_represas.csv`: `CHILI-EL-PANE`, `CHILI-BAMPUTANE`, `CHILI-DIQUE-ESPANOLES`, `CHILI-PILLONES`, `CHILI-CHALHUANCA`, `CHILI-EL-FRAYLE`, `CHILI-AGUADA-BLANCA`, `COLCA-CONDOROMA`) y **`3` bocatomas** (`1,008` filas: `COLCA-TUTI`, `COLCA-PITAY`, `COLCA-SANTA-RITA`)
+- **Alertas detectadas**: **`538`** (`14.62%` — `209` `VOLUMEN_CRITICO_BAJO`, `267` `NIVEL_MAXIMO_REBOSE`, `74` `PRECIPITACION_INTENSA`)
+- **Anomalías reales auditadas** (`data/processed/anomalies_2026.csv`): **`23`** (`20` en Dique los Españoles, `1` en Bamputañe, `1` en Chalhuanca, `1` en Condoroma)
 
 ---
 
@@ -22,28 +46,29 @@ flowchart LR
 ```text
 iot-agua-arequipa/
 ├── data/
-│   ├── raw/                  # 5 archivos Excel reales (Rymes et al., 2024)
-│   └── processed/            # CSV limpios + muestra 15 estaciones + etl_report.json
+│   ├── raw/                  # 24 archivos Excel reales AUTODEMA 2026 (Chili y Colca)
+│   └── processed/            # autodema_2026_all_stations.csv, autodema_2026_represas.csv, anomalies_2026.csv, etl_report.json
 ├── etl/
-│   └── clean_arequipa_data.py
+│   └── clean_autodema_2026.py
 ├── backend/
-│   ├── app/                  # FastAPI, Pydantic v2, alertas, Repository (SQLite / Firestore)
-│   ├── tests/                # Suite pytest (25 pruebas unitarias y de integración)
-│   ├── Dockerfile            # Imagen ligera python:3.11-slim (puerto dinámico $PORT)
+│   ├── app/                  # main.py, config.py, schemas.py, alerts.py, analytics.py, metrics.py, repository.py
+│   ├── tests/                # Suite pytest (17 pruebas unitarias y de integracion)
+│   ├── Dockerfile            # Imagen ligera python:3.11-slim (puerto dinamico $PORT)
 │   ├── .dockerignore
 │   ├── .env.example
 │   ├── firestore.indexes.json
 │   └── requirements.txt
 ├── simulator/
-│   ├── esp32_simulator.py    # Simulador CLI (secuencial y concurrente) + CSV de latencias
-│   ├── wokwi_esp32_sketch.ino
+│   ├── esp32_simulator.py    # CLI con --only-represas, --limit, --inject-anomaly y latency_results.csv
+│   ├── wokwi_esp32_sketch.ino # Sketch ESP32 para CHILI-EL-PANE
 │   └── README.md
-├── dashboard/
-│   ├── src/                  # React + Vite + Tailwind CSS + Recharts
+├── dashboard/                # React + Vite + Tailwind + Recharts (100% Modo Claro, 5 pestanas)
+│   ├── src/components/       # TabExecutiveSummary, TabTimeSeriesAlerts, TabVulnerabilitySimulator, TabDataQuality, TabCloudObservability
 │   ├── .env.example          # VITE_API_URL
 │   └── package.json
 ├── load-tests/
-│   ├── locustfile.py         # Pruebas de carga (5, 50 y 200 sensores)
+│   ├── locustfile.py         # Carga real AUTODEMA 2026 (70% POST, 10% 422, 10% stations, 10% health)
+│   ├── run_scenarios.ps1     # Ejecuta escenarios 5, 50 y 200 nodos exportando CSV
 │   ├── requirements.txt
 │   └── README.md
 └── .gitignore
@@ -51,141 +76,107 @@ iot-agua-arequipa/
 
 ---
 
-## Resumen del Dataset (Fase 1 — ETL)
+## 1. Ejecución en Modo Local (`STORAGE_MODE=local`, sin consumo de cuota cloud)
 
-Ejecución de `etl/clean_arequipa_data.py` sobre los 5 archivos Excel de `data/raw/`:
-- **Filas brutas**: `1,412`
-- **Descartadas por nulos en parámetros IoT**: `101`
-- **Anomalías físicas descartadas** (`pH`, `DO`, `Temp` fuera de rango físico): `5`
-- **Filas limpias finales** (`data/processed/arequipa_iot_clean.csv`): `1,306` (`242` estaciones válidas)
-- **Muestra de 15 nodos ESP32** (`data/processed/arequipa_sample_15_stations.csv`): `168` lecturas (top 3 estaciones por cuenca)
-
----
-
-## 1. Ejecución Completa en Local (sin costo cloud)
-
-### Paso 1 — ETL (opcional, los CSV procesados ya están generados)
+### Paso 1 — ETL (opcional, los 4 archivos de `data/processed/` ya están generados)
 ```powershell
-python etl/clean_arequipa_data.py
+python etl/clean_autodema_2026.py
 ```
 
-### Paso 2 — Backend FastAPI en modo local (`STORAGE_MODE=local`)
+### Paso 2 — Backend FastAPI + Pruebas `pytest`
 ```powershell
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 
-# Ejecutar pruebas automatizadas (25 tests)
+# Ejecutar pruebas automatizadas (17 passed)
 pytest
 
-# Levantar servidor local con SQLite
-$env:STORAGE_MODE = "local"
-$env:IOT_API_KEY = "dev-local-key"
-$env:ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
-uvicorn app.main:app --reload --port 8080
+# Crear backend/.env desde plantilla (NO subir .env a Git)
+Copy-Item .env.example .env
+# Asegurar en backend/.env:
+#   STORAGE_MODE=local
+#   LOCAL_DB_PATH=local_dev.db
+#   IOT_API_KEY=tu-clave-local
+
+uvicorn app.main:app --host 127.0.0.1 --port 8080 --reload
 ```
-API docs disponibles en `http://127.0.0.1:8080/docs`.
+Documentación interactiva OpenAPI en `http://127.0.0.1:8080/docs`.
 
-> Para probar en local contra **Cloud Firestore**, crea `backend/.env` (ignorado por Git) con `STORAGE_MODE=firestore`, `GOOGLE_APPLICATION_CREDENTIALS=./firebase-key.json`, `FIRESTORE_PROJECT_ID=tu-proyecto` y `IOT_API_KEY=tu-clave`.
-
-### Paso 3 — Simulador de nodos ESP32 (en otra terminal, desde la raíz)
+### Paso 3 — Simulador ESP32 (en otra terminal, desde la raíz)
 ```powershell
+# Prueba rapida (60 lecturas + inyeccion de anomalia HTTP 422)
 python simulator/esp32_simulator.py `
   --url http://127.0.0.1:8080/api/v1/telemetry `
-  --api-key dev-local-key `
+  --api-key tu-clave-local `
+  --limit 60 `
   --mode concurrent `
   --workers 5 `
-  --interval 0.05
+  --interval 0 `
+  --inject-anomaly
 ```
-Exporta las latencias en `simulator/latency_results.csv`.
 
-### Paso 4 — Dashboard Web React (en otra terminal)
+### Paso 4 — Dashboard Web en Modo Claro (en otra terminal)
 ```powershell
 cd dashboard
 Copy-Item .env.example .env
 npm install
 npm run dev
 ```
-Abre `http://127.0.0.1:5173`.
-
-### Paso 5 — Pruebas de carga locales con Locust
-```powershell
-backend\.venv\Scripts\pip.exe install -r load-tests/requirements.txt
-$env:IOT_API_KEY = "dev-local-key"
-backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless `
-  -u 5 -r 5 -t 1m --host http://127.0.0.1:8080 --csv load-tests/results_5_users
-```
-Ver detalle de los 3 escenarios (5, 50 y 200 sensores) en [`load-tests/README.md`](load-tests/README.md).
+Abre `http://127.0.0.1:5173/`.
 
 ---
 
-## 2. Despliegue en Google Cloud Platform (GCP — Opción A: Cloud Run + Firestore)
+## 2. Cambio a Cloud Firestore (`STORAGE_MODE=firestore`)
 
-> Requiere un proyecto GCP con créditos educativos o facturación activa (Plan Blaze) y **alerta de presupuesto configurada desde el día 1**.
+1. En Firebase Console → **Configuración del proyecto → Cuentas de servicio**, genera una clave privada JSON y guárdala como `backend/firebase-key.json` (**bloqueada automáticamente por `.gitignore`**).
+2. En `backend/.env` (también ignorado por Git), configura:
+   ```env
+   STORAGE_MODE=firestore
+   GOOGLE_APPLICATION_CREDENTIALS=./firebase-key.json
+   FIRESTORE_PROJECT_ID=tu-proyecto-gcp
+   IOT_API_KEY=tu-clave-secreta
+   ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+   ```
+3. Reinicia `uvicorn`. Para cuidar la cuota gratuita de Firestore (`20,000` escrituras y `50,000` lecturas/día), el backend incluye caché TTL de `60 s` en `/summary` y `/stations`, colección `stations` con `merge=True`, y el dashboard arranca en modo de refresco **Manual**.
 
-### Variables base (PowerShell)
+---
+
+## 3. Despliegue Contenerizado (Docker y Google Cloud Run)
+
+### Construcción y prueba local con Docker
 ```powershell
-$PROJECT_ID = "utp-iot-arequipa"
+cd backend
+docker build -t autodema-iot-backend .
+docker run --rm -p 8080:8080 -e STORAGE_MODE=local -e IOT_API_KEY=dev-key autodema-iot-backend
+```
+
+### Despliegue en Google Cloud Run (Plan Blaze / Créditos educativos)
+```powershell
+$PROJECT_ID = "tu-proyecto-gcp"
 $REGION     = "us-central1"
-$SERVICE    = "arequipa-iot-api"
+$SERVICE    = "autodema-iot-api"
 $SA_NAME    = "iot-api-runner"
 $SA_EMAIL   = "$SA_NAME@$PROJECT_ID.iam.gserviceaccount.com"
-```
 
-### 2.1 Configurar proyecto y habilitar APIs
-```powershell
-gcloud auth login
 gcloud config set project $PROJECT_ID
+gcloud services enable run.googleapis.com firestore.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com
 
-gcloud services enable `
-  run.googleapis.com `
-  firestore.googleapis.com `
-  secretmanager.googleapis.com `
-  cloudbuild.googleapis.com `
-  artifactregistry.googleapis.com
-```
+# Service Account con minimo privilegio (sin archivos JSON en produccion)
+gcloud iam service-accounts create $SA_NAME --display-name="AUTODEMA IoT Cloud Run SA"
+gcloud projects add-iam-policy-binding $PROJECT_ID --member="serviceAccount:$SA_EMAIL" --role="roles/datastore.user"
+gcloud projects add-iam-policy-binding $PROJECT_ID --member="serviceAccount:$SA_EMAIL" --role="roles/secretmanager.secretAccessor"
 
-### 2.2 Crear Service Account con mínimo privilegio (`roles/datastore.user`)
-```powershell
-gcloud iam service-accounts create $SA_NAME `
-  --display-name="Arequipa IoT Cloud Run Service Account"
+# Guardar IOT_API_KEY en Secret Manager
+$SECRET_VAL = Read-Host "Ingresa IOT_API_KEY segura"
+$SECRET_VAL | gcloud secrets create IOT_API_KEY --data-file=-
 
-# Acceso mínimo a Firestore (lectura/escritura de datos, sin permisos de admin)
-gcloud projects add-iam-policy-binding $PROJECT_ID `
-  --member="serviceAccount:$SA_EMAIL" `
-  --role="roles/datastore.user"
-
-# Permiso para leer secretos inyectados en Cloud Run
-gcloud projects add-iam-policy-binding $PROJECT_ID `
-  --member="serviceAccount:$SA_EMAIL" `
-  --role="roles/secretmanager.secretAccessor"
-```
-
-### 2.3 Guardar `IOT_API_KEY` en Secret Manager (nunca en código ni en Git)
-```powershell
-# Reemplaza el valor al ejecutar en tu terminal (NO guardar en scripts)
-$SECRET_VALUE = Read-Host "Ingresa el valor seguro para IOT_API_KEY"
-$SECRET_VALUE | gcloud secrets create IOT_API_KEY --data-file=-
-```
-
-### 2.4 Desplegar índices compuestos de Firestore (`backend/firestore.indexes.json`)
-Si usas Firebase CLI (recomendado para aplicar directamente el archivo JSON):
-```powershell
+# Desplegar indices compuestos de Firestore (backend/firestore.indexes.json)
 firebase use $PROJECT_ID
 firebase deploy --only firestore:indexes
-```
-O manualmente vía `gcloud` (ejemplo para el filtro `watershed` + `ingested_at DESC`):
-```powershell
-gcloud firestore indexes composite create `
-  --collection-group=telemetry `
-  --field-config=field-path=watershed,order=ascending `
-  --field-config=field-path=ingested_at,order=descending
-```
-(Los 7 índices completos están definidos en [`backend/firestore.indexes.json`](backend/firestore.indexes.json).)
 
-### 2.5 Construir y desplegar en Cloud Run
-```powershell
+# Desplegar Cloud Run con limite de instancias para proteger presupuesto
 gcloud run deploy $SERVICE `
   --source ./backend `
   --region $REGION `
@@ -196,45 +187,23 @@ gcloud run deploy $SERVICE `
   --set-secrets "IOT_API_KEY=IOT_API_KEY:latest" `
   --min-instances 0 `
   --max-instances 5 `
-  --memory 512Mi `
-  --cpu 1
+  --memory 512Mi
 ```
 
-Verifica el despliegue:
-```powershell
-$CLOUD_RUN_URL = gcloud run services describe $SERVICE --region $REGION --format="value(status.url)"
-curl "$CLOUD_RUN_URL/health"
-```
-Debe responder `{"status":"ok","storage_mode":"firestore"}`.
-
-### 2.6 Conectar el Dashboard React y el Simulador
-- En Vercel / Firebase Hosting, configura `VITE_API_URL=$CLOUD_RUN_URL` y despliega `dashboard/`.
-- Actualiza `ALLOWED_ORIGINS` en Cloud Run con la URL final del dashboard:
-  ```powershell
-  gcloud run services update $SERVICE `
-    --region $REGION `
-    --update-env-vars "ALLOWED_ORIGINS=https://TU-DASHBOARD.vercel.app"
-  ```
-- En `simulator/wokwi_esp32_sketch.ino`, reemplaza `API_ENDPOINT` con `$CLOUD_RUN_URL/api/v1/telemetry` y `IOT_API_KEY` con tu clave.
-
-### 2.7 Apagar / limpiar recursos al finalizar la evaluación
-```powershell
-gcloud run services delete $SERVICE --region $REGION --quiet
-```
+> **Alternativa sin tarjeta (Plan Spark)**: mantén Cloud Firestore en Firebase Spark, despliega `backend/Dockerfile` en **Render Free Tier** (cargando `IOT_API_KEY` y la credencial JSON como *Secret File*) y despliega `dashboard/` en **Vercel** o **Firebase Hosting** configurando `VITE_API_URL`.
 
 ---
 
-## 3. Alternativa 100% Gratuita sin Tarjeta (Opción B: Firebase Spark + Render + Vercel)
+## 4. Pruebas de Carga con Locust (5, 50 y 200 nodos)
 
-Si tu proyecto Firebase se mantiene en **Plan Spark**:
-1. Mantén **Cloud Firestore** en Firebase Spark (20,000 escrituras/día y 50,000 lecturas/día gratis).
-2. Despliega `backend/Dockerfile` en **Render Free Tier** (Web Service con Docker) configurando `STORAGE_MODE=firestore`, `IOT_API_KEY`, `ALLOWED_ORIGINS` y el JSON de credenciales como *Secret File* (`/etc/secrets/firebase-key.json`) apuntado por `GOOGLE_APPLICATION_CREDENTIALS`.
-3. Despliega `dashboard/` en **Vercel** o **Firebase Hosting** con `VITE_API_URL` apuntando a tu servicio de Render.
+```powershell
+backend\.venv\Scripts\pip.exe install -r load-tests/requirements.txt
+.\load-tests\run_scenarios.ps1 -TargetUrl "http://127.0.0.1:8080" -ApiKey "tu-clave-local" -Duration "45s"
+```
+Ver detalle de presupuesto de escrituras y comandos individuales en [`load-tests/README.md`](load-tests/README.md).
 
 ---
 
-## Seguridad
+## Seguridad y Control de Versiones
 
-- `.gitignore` bloquea `.env`, `.env.*`, `*key.json`, `*credentials*.json`, `local_dev.db`, `.venv/`, `node_modules/` y `__pycache__/`.
-- Ningún archivo del repositorio contiene credenciales reales ni API keys hardcodeadas.
-- En producción sobre Cloud Run, la autenticación con Firestore usa **Application Default Credentials** de la Service Account (`roles/datastore.user`), sin archivos `.json` dentro del contenedor.
+`.gitignore` bloquea `.env`, `.env.*`, `*key.json`, `*credentials*.json`, `local_dev.db`, `*.db`, `.venv/`, `node_modules/`, `dashboard/dist/` y `__pycache__/`. Nunca se almacenan credenciales ni API keys en el código fuente.

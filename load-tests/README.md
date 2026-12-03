@@ -1,47 +1,43 @@
-# Pruebas de Carga con Locust (`load-tests/`)
+# Pruebas de Carga con Locust — AUTODEMA 2026 (`load-tests/`)
 
-Script `locustfile.py` que carga las **1,306 lecturas reales** de `data/processed/arequipa_iot_clean.csv` y simula sensores ESP32 concurrentes contra el backend FastAPI.
+Usa `load-tests/locustfile.py` con las **`3,681` lecturas reales** de `data/processed/autodema_2026_all_stations.csv` (esquema en español, IDs como `CHILI-EL-PANE`) y una mezcla de:
+- **70%** `POST /api/v1/telemetry` (lecturas válidas → `HTTP 201`)
+- **10%** `POST /api/v1/telemetry [anomaly-422]` (dato corrupto `nivel_embalse_msnm=441.42` → valida resiliencia `HTTP 422`)
+- **10%** `GET /api/v1/stations` (`HTTP 200`)
+- **10%** `GET /health` (`HTTP 200`)
 
 ## Instalación
-
 ```powershell
-# Desde la raíz del proyecto (usando el venv del backend o un venv dedicado)
 backend\.venv\Scripts\pip.exe install -r load-tests/requirements.txt
 ```
 
-## Presupuesto de cuota gratuita de Cloud Firestore
+## Presupuesto de cuota gratuita de Cloud Firestore (20,000 escrituras/día)
 
-La capa gratuita de Firestore otorga **20,000 escrituras/día** y **50,000 lecturas/día**.
-Cada petición `POST /api/v1/telemetry` realiza **2 escrituras** (`telemetry` + upsert en `stations`).
+| Escenario | Nodos (`-u`) | Ramp-up (`-r`) | Duración (`-t`) | Escrituras Firestore aprox. | CSV de salida |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1. Carga baja | 5 | 5/s | 45 s | ~115 | `load-tests/results/run_5_*.csv` |
+| 2. Carga media | 50 | 10/s | 45 s | ~1,125 | `load-tests/results/run_50_*.csv` |
+| 3. Pico / Autoescalado | 200 | 25/s | 45 s | ~4,500 | `load-tests/results/run_200_*.csv` |
+| **Total 3 escenarios** | — | — | **2m 15s** | **~5,740 (< 29% cuota diaria)** | — |
 
-Con `wait_time` de `2–5 s` (~0.28 req/s por sensor) y 80% de tareas de escritura:
+## Ejecución reproducible en PowerShell (desde la raíz del proyecto)
 
-| Escenario | Sensores (`-u`) | Ramp-up (`-r`) | Duración (`-t`) | Escrituras Firestore aprox. |
-| --- | ---: | ---: | ---: | ---: |
-| 1. Carga baja | 5 | 5/s | 1 min | ~170 |
-| 2. Carga media | 50 | 10/s | 1 min | ~1,700 |
-| 3. Pico / Autoescalado | 200 | 25/s | 1 min | ~6,800 |
-| **Total 3 escenarios** | — | — | **3 min** | **~8,670 (< 45% de cuota diaria)** |
-
-> **Recomendación**: prueba primero contra el backend en modo `STORAGE_MODE=local` para validar tus comandos sin gastar cuota cloud, y luego ejecuta los 3 escenarios acotados contra tu URL de Cloud Run.
-
-## Comandos de ejecución (desde la raíz del proyecto)
-
+### Opción A — Script automatizado (`run_scenarios.ps1`)
 ```powershell
-$env:IOT_API_KEY = "tu-clave-configurada"
-$TARGET_URL = "http://127.0.0.1:8080"   # o https://tu-servicio.run.app
-
-# Escenario 1: 5 sensores concurrentes (1 minuto)
-backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless `
-  -u 5 -r 5 -t 1m --host $TARGET_URL --csv load-tests/results_5_users
-
-# Escenario 2: 50 sensores concurrentes (1 minuto)
-backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless `
-  -u 50 -r 10 -t 1m --host $TARGET_URL --csv load-tests/results_50_users
-
-# Escenario 3: 200 sensores concurrentes (1 minuto)
-backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless `
-  -u 200 -r 25 -t 1m --host $TARGET_URL --csv load-tests/results_200_users
+.\load-tests\run_scenarios.ps1 -TargetUrl "http://127.0.0.1:8080" -ApiKey "tu-api-key" -Duration "45s"
 ```
 
-Cada escenario genera `*_stats.csv`, `*_stats_history.csv` y `*_failures.csv` con latencias `p50`, `p95`, `p99`, `RPS` y tasa de error para documentar en el informe final.
+### Opción B — Comandos individuales
+```powershell
+$env:IOT_API_KEY = "tu-api-key"
+New-Item -ItemType Directory -Force -Path load-tests\results | Out-Null
+
+# Escenario 1: 5 nodos concurrentes
+backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless -u 5 -r 5 -t 45s --host http://127.0.0.1:8080 --csv load-tests/results/run_5
+
+# Escenario 2: 50 nodos concurrentes
+backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless -u 50 -r 10 -t 45s --host http://127.0.0.1:8080 --csv load-tests/results/run_50
+
+# Escenario 3: 200 nodos concurrentes (Cloud Run)
+backend\.venv\Scripts\locust.exe -f load-tests/locustfile.py --headless -u 200 -r 25 -t 45s --host https://TU-SERVICIO.run.app --csv load-tests/results/run_200
+```

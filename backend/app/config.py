@@ -1,4 +1,4 @@
-"""Application configuration and referential water-quality alert thresholds."""
+"""Configuracion de la aplicacion y umbrales hidraulicos AUTODEMA 2026."""
 
 from __future__ import annotations
 
@@ -8,11 +8,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+PROJECT_ROOT = BACKEND_DIR.parent
 
-# Load backend/.env for local execution without overriding explicit env vars
+# Cargar backend/.env para ejecucion local sin sobrescribir variables explicitas
 load_dotenv(BACKEND_DIR / ".env", override=False)
 
-# Normalize relative GOOGLE_APPLICATION_CREDENTIALS against backend/
+# Normalizar GOOGLE_APPLICATION_CREDENTIALS relativo respecto a backend/
 _creds_env = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
 if _creds_env:
     _creds_path = Path(_creds_env)
@@ -22,16 +23,22 @@ if _creds_env:
         )
 
 # ---------------------------------------------------------------------------
-# Referential water-quality alert thresholds (configurable constants)
+# Limites fisicos de validacion (consistentes con etl/clean_autodema_2026.py)
 # ---------------------------------------------------------------------------
-PH_MIN_THRESHOLD: float = 6.5
-PH_MAX_THRESHOLD: float = 8.5
-DO_MIN_THRESHOLD: float = 4.0
-EC_MAX_THRESHOLD: float = 2500.0
+MIN_ELEVATION_MSNM: float = 2000.0
+MAX_ELEVATION_MSNM: float = 6000.0
+MAX_SURCHARGE_RATIO: float = 1.20  # >120% de capacidad max -> error fisico/digitacion
+
+# ---------------------------------------------------------------------------
+# Umbrales de alertas tempranas (consistentes con data/processed/etl_report.json)
+# ---------------------------------------------------------------------------
+CRITICAL_LOW_FILL_PCT: float = 25.0
+HIGH_OVERFLOW_FILL_PCT: float = 95.0
+HIGH_PRECIPITATION_MM: float = 15.0
 
 
 def get_storage_mode() -> str:
-    """Return active storage mode: 'local' (SQLite) or 'firestore' (GCP)."""
+    """Devuelve el modo de almacenamiento activo: 'local' (SQLite) o 'firestore' (GCP)."""
     mode = os.environ.get("STORAGE_MODE", "local").strip().lower()
     if mode not in {"local", "firestore"}:
         raise ValueError(
@@ -41,21 +48,31 @@ def get_storage_mode() -> str:
 
 
 def get_local_db_path() -> Path:
-    """Return SQLite file path for local development/testing."""
+    """Ruta de la base SQLite para desarrollo local y pruebas."""
     env_path = os.environ.get("LOCAL_DB_PATH", "").strip()
     if env_path:
-        return Path(env_path)
+        path = Path(env_path)
+        return path if path.is_absolute() else (BACKEND_DIR / path)
     return BACKEND_DIR / "local_dev.db"
 
 
+def get_anomalies_csv_path() -> Path:
+    """Ruta al archivo data/processed/anomalies_2026.csv generado en Fase 1."""
+    env_path = os.environ.get("ANOMALIES_CSV_PATH", "").strip()
+    if env_path:
+        path = Path(env_path)
+        return path if path.is_absolute() else (PROJECT_ROOT / path)
+    return PROJECT_ROOT / "data" / "processed" / "anomalies_2026.csv"
+
+
 def get_iot_api_key() -> str | None:
-    """Return expected API key from environment variable (never hardcoded)."""
+    """API Key esperada desde variable de entorno IOT_API_KEY (nunca hardcodeada)."""
     key = os.environ.get("IOT_API_KEY", "").strip()
     return key or None
 
 
 def get_allowed_origins() -> list[str]:
-    """Parse CORS allowed origins from ALLOWED_ORIGINS env var."""
+    """Lista de origenes CORS desde ALLOWED_ORIGINS."""
     raw = os.environ.get(
         "ALLOWED_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
     )
@@ -64,6 +81,6 @@ def get_allowed_origins() -> list[str]:
 
 
 def get_firestore_project_id() -> str | None:
-    """Optional explicit GCP project ID for Firestore client."""
+    """ID opcional del proyecto GCP para cliente Firestore."""
     project_id = os.environ.get("FIRESTORE_PROJECT_ID", "").strip()
     return project_id or None

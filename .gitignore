@@ -29,6 +29,7 @@ env/
 .pytest_cache/
 .coverage
 htmlcov/
+load-tests/results/
 
 # Node / React / Vite
 node_modules/

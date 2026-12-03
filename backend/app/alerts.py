@@ -1,36 +1,45 @@
-"""Alert evaluation rules for incoming water quality telemetry."""
+"""Motor de alertas tempranas alineado a umbrales AUTODEMA 2026."""
 
 from __future__ import annotations
 
 from app.config import (
-    DO_MIN_THRESHOLD,
-    EC_MAX_THRESHOLD,
-    PH_MAX_THRESHOLD,
-    PH_MIN_THRESHOLD,
+    CRITICAL_LOW_FILL_PCT,
+    HIGH_OVERFLOW_FILL_PCT,
+    HIGH_PRECIPITATION_MM,
 )
+from app.schemas import SeveridadAlerta
 
 
 def evaluate_alerts(
-    ph: float,
-    dissolved_oxygen_mg_l: float,
-    electrical_conductivity_us_cm: float,
-) -> tuple[bool, list[str]]:
-    """Evaluate referential water-quality thresholds and return (is_alert, reasons)."""
+    porcentaje_llenado: float | None = None,
+    precipitacion_mm: float | None = None,
+) -> tuple[bool, SeveridadAlerta, list[str], list[str]]:
+    """Evalua umbrales y devuelve (is_alert, severidad, codigos, motivos)."""
+    codes: list[str] = []
     reasons: list[str] = []
+    severity: SeveridadAlerta = "NORMAL"
 
-    if ph < PH_MIN_THRESHOLD:
-        reasons.append(f"pH bajo ({ph:.2f} < {PH_MIN_THRESHOLD})")
-    elif ph > PH_MAX_THRESHOLD:
-        reasons.append(f"pH alto ({ph:.2f} > {PH_MAX_THRESHOLD})")
+    if porcentaje_llenado is not None:
+        if porcentaje_llenado < CRITICAL_LOW_FILL_PCT:
+            codes.append("VOLUMEN_CRITICO_BAJO")
+            reasons.append(
+                f"Volumen crítico bajo ({porcentaje_llenado:.2f}% < {CRITICAL_LOW_FILL_PCT:.0f}%)"
+            )
+            severity = "CRITICA"
+        elif porcentaje_llenado >= HIGH_OVERFLOW_FILL_PCT:
+            codes.append("NIVEL_MAXIMO_REBOSE")
+            reasons.append(
+                f"Nivel máximo / riesgo de rebose ({porcentaje_llenado:.2f}% >= {HIGH_OVERFLOW_FILL_PCT:.0f}%)"
+            )
+            if severity != "CRITICA":
+                severity = "ADVERTENCIA"
 
-    if dissolved_oxygen_mg_l < DO_MIN_THRESHOLD:
+    if precipitacion_mm is not None and precipitacion_mm >= HIGH_PRECIPITATION_MM:
+        codes.append("PRECIPITACION_INTENSA")
         reasons.append(
-            f"Oxígeno disuelto bajo ({dissolved_oxygen_mg_l:.2f} < {DO_MIN_THRESHOLD} mg/L)"
+            f"Precipitación intensa ({precipitacion_mm:.2f} mm >= {HIGH_PRECIPITATION_MM:.0f} mm)"
         )
+        if severity != "CRITICA":
+            severity = "ADVERTENCIA"
 
-    if electrical_conductivity_us_cm > EC_MAX_THRESHOLD:
-        reasons.append(
-            f"Conductividad alta ({electrical_conductivity_us_cm:.2f} > {EC_MAX_THRESHOLD} µS/cm)"
-        )
-
-    return (len(reasons) > 0, reasons)
+    return (len(codes) > 0, severity, codes, reasons)

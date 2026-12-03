@@ -13,5 +13,5 @@ COPY app ./app
 
 EXPOSE 8080
 
-# Cloud Run injects PORT; use shell form so $PORT is expanded at runtime
+# Cloud Run injects PORT; shell form ensures $PORT expansion at runtime
 CMD exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8080}

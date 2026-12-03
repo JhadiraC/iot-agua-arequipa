@@ -1,33 +1,21 @@
-"""Locust load-testing suite for the Arequipa IoT Water Quality API.
+"""Suite de pruebas de carga con Locust para SIMHEI - AUTODEMA 2026.
 
-Loads real cleaned records from data/processed/arequipa_iot_clean.csv and
-simulates concurrent ESP32 sensor nodes posting to POST /api/v1/telemetry.
+Carga las 3,681 lecturas reales de data/processed/autodema_2026_all_stations.csv
+(esquema en espanol, IDs con guion como CHILI-EL-PANE) y simula nodos ESP32
+concurrentes con mezcla de:
+  - 70% POST /api/v1/telemetry (lecturas validas -> HTTP 201)
+  - 10% POST /api/v1/telemetry [anomaly-422] (error fisico -> valida rechazo HTTP 422)
+  - 10% GET  /api/v1/stations  (consulta ligera de estado actual -> HTTP 200)
+  - 10% GET  /health           (verificacion de disponibilidad -> HTTP 200)
 
-Firestore free-tier reminder (20,000 writes/day):
-  Each POST /api/v1/telemetry performs 2 Firestore writes:
-    1) Insert into `telemetry`
-    2) Upsert into `stations`
-  With wait_time = 2-5 s (~0.28 req/s per user):
-    - Scenario 1 (5 users,   1m):  ~85 POSTs   (~170 Firestore writes)
-    - Scenario 2 (50 users,  1m):  ~850 POSTs  (~1,700 Firestore writes)
-    - Scenario 3 (200 users, 1m):  ~3,400 POSTs (~6,800 Firestore writes)
-  Total across all 3 scenarios: ~8,670 writes (< 45% of daily free tier).
-
-Usage examples (run from project root):
-  # Set target API key first (NEVER hardcode in this file)
-  $env:IOT_API_KEY = "your-api-key"
-
-  # Scenario 1: 5 concurrent sensors (1 min)
-  locust -f load-tests/locustfile.py --headless -u 5 -r 5 -t 1m `
-    --host http://127.0.0.1:8080 --csv load-tests/results_5_users
-
-  # Scenario 2: 50 concurrent sensors (1 min)
-  locust -f load-tests/locustfile.py --headless -u 50 -r 10 -t 1m `
-    --host http://127.0.0.1:8080 --csv load-tests/results_50_users
-
-  # Scenario 3: 200 concurrent sensors (1 min - Cloud Run autoscaling test)
-  locust -f load-tests/locustfile.py --headless -u 200 -r 25 -t 1m `
-    --host https://YOUR-CLOUD-RUN-URL --csv load-tests/results_200_users
+Presupuesto de cuota gratuita de Cloud Firestore (20,000 escrituras/dia):
+  Cada POST valido realiza 2 escrituras (telemetry + upsert stations);
+  cada anomalia 422 realiza 1 escritura (anomalies).
+  Con wait_time = 2-4 s (~0.33 req/s por usuario) en ventanas de 45 s:
+    - Escenario 1 (  5 usuarios, 45s):   ~75 reqs ->   ~115 escrituras Firestore
+    - Escenario 2 ( 50 usuarios, 45s):  ~750 reqs -> ~1,125 escrituras Firestore
+    - Escenario 3 (200 usuarios, 45s): ~3000 reqs -> ~4,500 escrituras Firestore
+  Total 3 escenarios: ~5,740 escrituras (< 29% de la cuota diaria gratuita).
 """
 
 from __future__ import annotations
@@ -41,17 +29,23 @@ from typing import Any
 from locust import HttpUser, between, events, task
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-CLEAN_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "arequipa_iot_clean.csv"
+DATASET_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "autodema_2026_all_stations.csv"
 
 MIN_WAIT_S = float(os.environ.get("LOCUST_MIN_WAIT", "2.0"))
-MAX_WAIT_S = float(os.environ.get("LOCUST_MAX_WAIT", "5.0"))
+MAX_WAIT_S = float(os.environ.get("LOCUST_MAX_WAIT", "4.0"))
 
 
-def load_clean_dataset(csv_path: Path) -> list[dict[str, Any]]:
-    """Load all cleaned Arequipa readings into TelemetryIn-compatible dicts."""
+def _opt_float(val: str | None) -> float | None:
+    if val is None or val.strip() == "":
+        return None
+    return float(val)
+
+
+def load_autodema_dataset(csv_path: Path) -> list[dict[str, Any]]:
+    """Carga todas las lecturas limpias de autodema_2026_all_stations.csv."""
     if not csv_path.exists():
         raise FileNotFoundError(
-            f"No se encontró el dataset limpio: {csv_path}. Ejecuta primero etl/clean_arequipa_data.py."
+            f"No se encontro {csv_path}. Ejecuta primero: python etl/clean_autodema_2026.py"
         )
 
     records: list[dict[str, Any]] = []
@@ -59,48 +53,65 @@ def load_clean_dataset(csv_path: Path) -> list[dict[str, Any]]:
         for row in csv.DictReader(fh):
             records.append(
                 {
-                    "watershed": row["watershed"].strip(),
+                    "fecha": row["fecha"].strip(),
+                    "sistema": row["sistema"].strip(),
                     "station_id": row["station_id"].strip(),
-                    "location": (row.get("location") or "").strip(),
-                    "latitude": float(row["latitude"]) if row.get("latitude") else None,
-                    "longitude": float(row["longitude"]) if row.get("longitude") else None,
-                    "sample_date": row["sample_date"].strip(),
-                    "water_temp_c": float(row["water_temp_c"]),
-                    "ph": float(row["ph"]),
-                    "dissolved_oxygen_mg_l": float(row["dissolved_oxygen_mg_l"]),
-                    "electrical_conductivity_us_cm": float(
-                        row["electrical_conductivity_us_cm"]
-                    ),
+                    "estacion": row["estacion"].strip(),
+                    "tipo_estacion": row["tipo_estacion"].strip(),
+                    "vol_util_max_hm3": _opt_float(row.get("vol_util_max_hm3")),
+                    "nivel_embalse_msnm": _opt_float(row.get("nivel_embalse_msnm")),
+                    "volumen_util_hm3": _opt_float(row.get("volumen_util_hm3")),
+                    "porcentaje_llenado": _opt_float(row.get("porcentaje_llenado")),
+                    "caudal_ingreso_m3s": _opt_float(row.get("caudal_ingreso_m3s")),
+                    "caudal_descarga_m3s": _opt_float(row.get("caudal_descarga_m3s")),
+                    "precipitacion_mm": _opt_float(row.get("precipitacion_mm")),
+                    "evaporacion_mm": _opt_float(row.get("evaporacion_mm")),
                 }
             )
     return records
 
 
-DATASET_RECORDS: list[dict[str, Any]] = load_clean_dataset(CLEAN_CSV_PATH)
+DATASET_RECORDS: list[dict[str, Any]] = load_autodema_dataset(DATASET_CSV_PATH)
 API_KEY: str = os.environ.get("IOT_API_KEY", "").strip()
+
+ANOMALY_PAYLOAD: dict[str, Any] = {
+    "fecha": "2026-11-05",
+    "sistema": "Chili",
+    "station_id": "CHILI-DIQUE-ESPANOLES",
+    "estacion": "Represa Dique los Españoles",
+    "tipo_estacion": "represa",
+    "vol_util_max_hm3": 9.09,
+    "nivel_embalse_msnm": 441.42,
+    "volumen_util_hm3": 1.45,
+    "porcentaje_llenado": 15.95,
+    "caudal_ingreso_m3s": None,
+    "caudal_descarga_m3s": 0.1,
+    "precipitacion_mm": 0.0,
+    "evaporacion_mm": None,
+}
 
 
 @events.test_start.add_listener
 def _on_test_start(environment: Any, **kwargs: Any) -> None:  # noqa: ARG001
     if not API_KEY:
         print(
-            "[ADVERTENCIA] IOT_API_KEY no está definida en el entorno. "
-            "Las peticiones POST /api/v1/telemetry responderán HTTP 401."
+            "[ADVERTENCIA] IOT_API_KEY no definida en entorno. "
+            "Los POST /api/v1/telemetry responderan HTTP 401."
         )
     else:
         print(
-            f"[Locust] Dataset cargado: {len(DATASET_RECORDS)} lecturas reales de Arequipa "
+            f"[Locust] Cargadas {len(DATASET_RECORDS)} lecturas reales AUTODEMA 2026 "
             f"(wait_time={MIN_WAIT_S}s-{MAX_WAIT_S}s)."
         )
 
 
-class ESP32SensorUser(HttpUser):
-    """Simulates an ESP32 water-quality sensor node and light dashboard polling."""
+class AutodemaESP32User(HttpUser):
+    """Simula un nodo ESP32 de AUTODEMA 2026 + consultas ligeras y validacion de resiliencia."""
 
     wait_time = between(MIN_WAIT_S, MAX_WAIT_S)
 
-    @task(8)
-    def send_telemetry(self) -> None:
+    @task(7)
+    def post_valid_telemetry(self) -> None:
         payload = random.choice(DATASET_RECORDS)
         headers = {
             "Content-Type": "application/json",
@@ -116,14 +127,30 @@ class ESP32SensorUser(HttpUser):
             if response.status_code == 201:
                 response.success()
             else:
-                response.failure(
-                    f"HTTP {response.status_code}: {response.text[:120]}"
-                )
+                response.failure(f"HTTP {response.status_code}: {response.text[:120]}")
 
     @task(1)
-    def read_stations(self) -> None:
+    def post_anomaly_expect_422(self) -> None:
+        headers = {
+            "Content-Type": "application/json",
+            "X-API-KEY": API_KEY,
+        }
+        with self.client.post(
+            "/api/v1/telemetry",
+            json=ANOMALY_PAYLOAD,
+            headers=headers,
+            name="POST /api/v1/telemetry [anomaly-422]",
+            catch_response=True,
+        ) as response:
+            if response.status_code == 422:
+                response.success()
+            else:
+                response.failure(f"Se esperaba 422, llego HTTP {response.status_code}")
+
+    @task(1)
+    def get_stations(self) -> None:
         self.client.get("/api/v1/stations", name="GET /api/v1/stations")
 
     @task(1)
-    def health_check(self) -> None:
+    def get_health(self) -> None:
         self.client.get("/health", name="GET /health")

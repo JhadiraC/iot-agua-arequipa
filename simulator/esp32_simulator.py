@@ -1,8 +1,9 @@
-"""ESP32 telemetry simulator for Arequipa surface water quality monitoring.
+"""Simulador de nodos ESP32 para telemetria hidraulica SIMHEI - AUTODEMA 2026.
 
-Reads cleaned sample data from data/processed/arequipa_sample_15_stations.csv
-and sends HTTP POST requests to the FastAPI /api/v1/telemetry endpoint either
-sequentially or concurrently, recording latency metrics to CSV.
+Lee data/processed/autodema_2026_all_stations.csv (esquema en espanol) y envia
+lecturas reales via HTTP POST /api/v1/telemetry con header X-API-KEY.
+Soporta --only-represas, --limit, --mode (sequential|concurrent) e --inject-anomaly
+para demostrar en vivo el rechazo fisico HTTP 422 y su auditoria en /api/v1/anomalies.
 """
 
 from __future__ import annotations
@@ -23,18 +24,18 @@ from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "arequipa_sample_15_stations.csv"
+DEFAULT_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "autodema_2026_all_stations.csv"
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "latency_results.csv"
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Simulador de nodos ESP32 enviando telemetría de calidad de agua (Arequipa)."
+        description="Simulador ESP32 AUTODEMA 2026 (Chili y Colca) -> FastAPI /api/v1/telemetry."
     )
     parser.add_argument(
         "--url",
         default=os.environ.get("API_URL", "http://127.0.0.1:8080/api/v1/telemetry"),
-        help="URL del endpoint POST /api/v1/telemetry (default: http://127.0.0.1:8080/api/v1/telemetry).",
+        help="URL del endpoint POST /api/v1/telemetry.",
     )
     parser.add_argument(
         "--api-key",
@@ -45,74 +46,116 @@ def parse_args() -> argparse.Namespace:
         "--csv",
         type=Path,
         default=DEFAULT_CSV_PATH,
-        help="Ruta al CSV de entrada (default: data/processed/arequipa_sample_15_stations.csv).",
+        help="Ruta al CSV de entrada (default: data/processed/autodema_2026_all_stations.csv).",
+    )
+    parser.add_argument(
+        "--only-represas",
+        action="store_true",
+        help="Enviar unicamente filas donde tipo_estacion == 'represa' (8 represas).",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Cantidad maxima de lecturas a enviar (0 = todas; util para pruebas rapidas sin saturar Firestore).",
     )
     parser.add_argument(
         "--mode",
         choices=("sequential", "concurrent"),
         default="sequential",
-        help="Modo de envío: 'sequential' o 'concurrent' (default: sequential).",
+        help="Modo de envio: 'sequential' o 'concurrent' (default: sequential).",
     )
     parser.add_argument(
         "--workers",
         type=int,
         default=5,
-        help="Número de hilos concurrentes (nodos ESP32) en modo concurrent (default: 5).",
+        help="Hilos concurrentes (nodos ESP32) en modo concurrent (default: 5).",
     )
     parser.add_argument(
         "--interval",
         type=float,
-        default=0.1,
-        help="Intervalo en segundos entre envíos (default: 0.1).",
+        default=0.05,
+        help="Intervalo en segundos entre envios (default: 0.05).",
     )
     parser.add_argument(
-        "--max-records",
-        type=int,
-        default=0,
-        help="Máximo de registros a enviar (0 = todos los registros del CSV).",
+        "--inject-anomaly",
+        action="store_true",
+        help="Inyectar al final una lectura corrupta real (nivel=441.42 m.s.n.m.) para validar rechazo HTTP 422.",
     )
     parser.add_argument(
         "--timeout",
         type=float,
-        default=10.0,
-        help="Timeout HTTP en segundos por petición (default: 10.0).",
+        default=15.0,
+        help="Timeout HTTP por peticion en segundos (default: 15.0).",
     )
     parser.add_argument(
         "--output",
         type=Path,
         default=DEFAULT_OUTPUT_PATH,
-        help="Ruta del CSV de salida de latencias (default: simulator/latency_results.csv).",
+        help="CSV de salida de latencias (default: simulator/latency_results.csv).",
     )
     return parser.parse_args()
 
 
-def load_telemetry_rows(csv_path: Path, max_records: int = 0) -> list[dict[str, Any]]:
-    """Load CSV rows and transform them into TelemetryIn JSON payloads."""
+def _opt_float(val: str | None) -> float | None:
+    if val is None or val.strip() == "":
+        return None
+    return float(val)
+
+
+def load_telemetry_rows(
+    csv_path: Path,
+    only_represas: bool = False,
+    limit: int = 0,
+) -> list[dict[str, Any]]:
+    """Carga el CSV AUTODEMA 2026 y lo transforma al esquema TelemetryIn en espanol."""
     if not csv_path.exists():
-        raise FileNotFoundError(f"No se encontró el archivo CSV: {csv_path}")
+        raise FileNotFoundError(f"No se encontro el CSV: {csv_path}")
 
     payloads: list[dict[str, Any]] = []
     with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
-        reader = csv.DictReader(fh)
-        for row in reader:
-            payload: dict[str, Any] = {
-                "watershed": row["watershed"].strip(),
-                "station_id": row["station_id"].strip(),
-                "location": (row.get("location") or "").strip(),
-                "latitude": float(row["latitude"]) if row.get("latitude") else None,
-                "longitude": float(row["longitude"]) if row.get("longitude") else None,
-                "sample_date": row["sample_date"].strip(),
-                "water_temp_c": float(row["water_temp_c"]),
-                "ph": float(row["ph"]),
-                "dissolved_oxygen_mg_l": float(row["dissolved_oxygen_mg_l"]),
-                "electrical_conductivity_us_cm": float(
-                    row["electrical_conductivity_us_cm"]
-                ),
-            }
-            payloads.append(payload)
-            if max_records > 0 and len(payloads) >= max_records:
+        for row in csv.DictReader(fh):
+            if only_represas and row.get("tipo_estacion", "").strip() != "represa":
+                continue
+            payloads.append(
+                {
+                    "fecha": row["fecha"].strip(),
+                    "sistema": row["sistema"].strip(),
+                    "station_id": row["station_id"].strip(),
+                    "estacion": row["estacion"].strip(),
+                    "tipo_estacion": row["tipo_estacion"].strip(),
+                    "vol_util_max_hm3": _opt_float(row.get("vol_util_max_hm3")),
+                    "nivel_embalse_msnm": _opt_float(row.get("nivel_embalse_msnm")),
+                    "volumen_util_hm3": _opt_float(row.get("volumen_util_hm3")),
+                    "porcentaje_llenado": _opt_float(row.get("porcentaje_llenado")),
+                    "caudal_ingreso_m3s": _opt_float(row.get("caudal_ingreso_m3s")),
+                    "caudal_descarga_m3s": _opt_float(row.get("caudal_descarga_m3s")),
+                    "precipitacion_mm": _opt_float(row.get("precipitacion_mm")),
+                    "evaporacion_mm": _opt_float(row.get("evaporacion_mm")),
+                }
+            )
+            if limit > 0 and len(payloads) >= limit:
                 break
     return payloads
+
+
+def build_injected_anomaly_payload() -> dict[str, Any]:
+    """Replica el error real de digitacion de AUTODEMA (441.42 vs 4417.42 m.s.n.m.)."""
+    return {
+        "fecha": "2026-11-05",
+        "sistema": "Chili",
+        "station_id": "CHILI-DIQUE-ESPANOLES",
+        "estacion": "Represa Dique los Españoles",
+        "tipo_estacion": "represa",
+        "vol_util_max_hm3": 9.09,
+        "nivel_embalse_msnm": 441.42,
+        "volumen_util_hm3": 1.45,
+        "porcentaje_llenado": 15.95,
+        "caudal_ingreso_m3s": None,
+        "caudal_descarga_m3s": 0.1,
+        "precipitacion_mm": 0.0,
+        "evaporacion_mm": None,
+    }
 
 
 def send_reading(
@@ -121,7 +164,7 @@ def send_reading(
     payload: dict[str, Any],
     timeout: float,
 ) -> dict[str, Any]:
-    """Send a single telemetry JSON payload via HTTP POST and measure latency."""
+    """Envia un payload JSON por HTTP POST y mide la latencia en ms."""
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = urllib_request.Request(
         url=url,
@@ -133,12 +176,6 @@ def send_reading(
         },
     )
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-    start = time.perf_counter()
-    status_code = 0
-    is_alert = False
-    error_detail = ""
-
     parsed_url = urllib_parse.urlparse(url)
     is_loopback = parsed_url.hostname in {"127.0.0.1", "localhost", "::1"}
     opener = (
@@ -147,13 +184,19 @@ def send_reading(
         else urllib_request.build_opener()
     )
 
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    start = time.perf_counter()
+    status_code = 0
+    alert_severity = "NORMAL"
+    error_detail = ""
+
     try:
         with opener.open(req, timeout=timeout) as resp:
             status_code = resp.status
             raw_resp = resp.read().decode("utf-8", errors="replace")
             try:
                 parsed = json.loads(raw_resp)
-                is_alert = bool(parsed.get("is_alert", False))
+                alert_severity = str(parsed.get("alert_severity", "NORMAL"))
             except json.JSONDecodeError:
                 pass
     except urllib_error.HTTPError as exc:
@@ -167,64 +210,12 @@ def send_reading(
     return {
         "timestamp": timestamp,
         "station_id": payload["station_id"],
-        "watershed": payload["watershed"],
+        "sistema": payload["sistema"],
         "status_code": status_code,
         "latency_ms": latency_ms,
-        "is_alert": is_alert,
+        "alert_severity": alert_severity,
         "error": error_detail,
     }
-
-
-def run_sequential(
-    payloads: list[dict[str, Any]],
-    url: str,
-    api_key: str,
-    interval: float,
-    timeout: float,
-) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
-    total = len(payloads)
-    for idx, payload in enumerate(payloads, start=1):
-        res = send_reading(url=url, api_key=api_key, payload=payload, timeout=timeout)
-        results.append(res)
-        alert_tag = " [ALERTA]" if res["is_alert"] else ""
-        print(
-            f"[{idx:03d}/{total:03d}] {res['watershed']} / {res['station_id']} -> "
-            f"HTTP {res['status_code']} ({res['latency_ms']:.2f} ms){alert_tag}"
-        )
-        if interval > 0 and idx < total:
-            time.sleep(interval)
-    return results
-
-
-def run_concurrent(
-    payloads: list[dict[str, Any]],
-    url: str,
-    api_key: str,
-    workers: int,
-    interval: float,
-    timeout: float,
-) -> list[dict[str, Any]]:
-    results: list[dict[str, Any]] = []
-    total = len(payloads)
-
-    def _worker_task(item: dict[str, Any]) -> dict[str, Any]:
-        res = send_reading(url=url, api_key=api_key, payload=item, timeout=timeout)
-        if interval > 0:
-            time.sleep(interval)
-        return res
-
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as executor:
-        futures = [executor.submit(_worker_task, p) for p in payloads]
-        for idx, future in enumerate(as_completed(futures), start=1):
-            res = future.result()
-            results.append(res)
-            alert_tag = " [ALERTA]" if res["is_alert"] else ""
-            print(
-                f"[{idx:03d}/{total:03d}] {res['watershed']} / {res['station_id']} -> "
-                f"HTTP {res['status_code']} ({res['latency_ms']:.2f} ms){alert_tag}"
-            )
-    return results
 
 
 def export_latency_csv(results: list[dict[str, Any]], output_path: Path) -> None:
@@ -245,30 +236,6 @@ def export_latency_csv(results: list[dict[str, Any]], output_path: Path) -> None
             )
 
 
-def print_summary(results: list[dict[str, Any]], output_path: Path) -> None:
-    if not results:
-        print("No se enviaron registros.")
-        return
-
-    latencies = [r["latency_ms"] for r in results]
-    ok_count = sum(1 for r in results if 200 <= r["status_code"] < 300)
-    alert_count = sum(1 for r in results if r["is_alert"])
-    err_count = len(results) - ok_count
-    sorted_lat = sorted(latencies)
-    p95_idx = max(0, min(len(sorted_lat) - 1, int(len(sorted_lat) * 0.95) - 1))
-
-    print("\n=== Resumen de Simulación ESP32 ===")
-    print(f"Total enviados : {len(results)}")
-    print(f"Exitosos (2xx) : {ok_count}")
-    print(f"Errores        : {err_count}")
-    print(f"Alertas        : {alert_count}")
-    print(f"Latencia prom. : {statistics.mean(latencies):.2f} ms")
-    print(f"Latencia p50   : {statistics.median(latencies):.2f} ms")
-    print(f"Latencia p95   : {sorted_lat[p95_idx]:.2f} ms")
-    print(f"Latencia máx.  : {max(latencies):.2f} ms")
-    print(f"CSV exportado  : {output_path}")
-
-
 def main() -> int:
     args = parse_args()
     if not args.api_key:
@@ -278,32 +245,82 @@ def main() -> int:
         )
         return 1
 
-    payloads = load_telemetry_rows(args.csv, max_records=args.max_records)
+    payloads = load_telemetry_rows(
+        args.csv,
+        only_represas=args.only_represas,
+        limit=args.limit,
+    )
     print(
-        f"Iniciando simulación ({args.mode}) de {len(payloads)} lecturas hacia {args.url}..."
+        f"Iniciando simulacion ESP32 ({args.mode}) de {len(payloads)} lecturas hacia {args.url}..."
     )
 
+    results: list[dict[str, Any]] = []
     if args.mode == "concurrent":
-        results = run_concurrent(
-            payloads=payloads,
-            url=args.url,
-            api_key=args.api_key,
-            workers=args.workers,
-            interval=args.interval,
-            timeout=args.timeout,
-        )
+        def _task(item: dict[str, Any]) -> dict[str, Any]:
+            res = send_reading(args.url, args.api_key, item, args.timeout)
+            if args.interval > 0:
+                time.sleep(args.interval)
+            return res
+
+        with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
+            futures = [pool.submit(_task, p) for p in payloads]
+            for idx, fut in enumerate(as_completed(futures), start=1):
+                res = fut.result()
+                results.append(res)
+                tag = f" [{res['alert_severity']}]" if res["alert_severity"] != "NORMAL" else ""
+                print(
+                    f"[{idx:04d}/{len(payloads):04d}] {res['sistema']} / {res['station_id']} -> "
+                    f"HTTP {res['status_code']} ({res['latency_ms']:.2f} ms){tag}"
+                )
     else:
-        results = run_sequential(
-            payloads=payloads,
-            url=args.url,
-            api_key=args.api_key,
-            interval=args.interval,
-            timeout=args.timeout,
+        for idx, p in enumerate(payloads, start=1):
+            res = send_reading(args.url, args.api_key, p, args.timeout)
+            results.append(res)
+            tag = f" [{res['alert_severity']}]" if res["alert_severity"] != "NORMAL" else ""
+            print(
+                f"[{idx:04d}/{len(payloads):04d}] {res['sistema']} / {res['station_id']} -> "
+                f"HTTP {res['status_code']} ({res['latency_ms']:.2f} ms){tag}"
+            )
+            if args.interval > 0 and idx < len(payloads):
+                time.sleep(args.interval)
+
+    anomaly_res: dict[str, Any] | None = None
+    if args.inject_anomaly:
+        print("\nInyectando anomalia fisica (nivel_embalse_msnm=441.42 en CHILI-DIQUE-ESPANOLES)...")
+        anomaly_res = send_reading(
+            args.url, args.api_key, build_injected_anomaly_payload(), args.timeout
+        )
+        results.append(anomaly_res)
+        print(
+            f"[ANOMALIA] {anomaly_res['station_id']} -> HTTP {anomaly_res['status_code']} "
+            f"({anomaly_res['latency_ms']:.2f} ms) | Esperado: HTTP 422"
         )
 
     export_latency_csv(results, args.output)
-    print_summary(results, args.output)
-    return 0 if all(200 <= r["status_code"] < 300 for r in results) else 2
+
+    if results:
+        latencies = [r["latency_ms"] for r in results]
+        sorted_lat = sorted(latencies)
+        p95_idx = max(0, min(len(sorted_lat) - 1, int(len(sorted_lat) * 0.95) - 1))
+        ok_201 = sum(1 for r in results if r["status_code"] == 201)
+        rej_422 = sum(1 for r in results if r["status_code"] == 422)
+        crit = sum(1 for r in results if r["alert_severity"] == "CRITICA")
+        warn = sum(1 for r in results if r["alert_severity"] == "ADVERTENCIA")
+
+        print("\n=== Resumen de Simulacion ESP32 AUTODEMA 2026 ===")
+        print(f"Total peticiones  : {len(results)}")
+        print(f"Ingestadas (201)  : {ok_201}")
+        print(f"Anomalias (422)   : {rej_422}")
+        print(f"Alertas CRITICA   : {crit}")
+        print(f"Alertas ADVERT.   : {warn}")
+        print(f"Latencia promedio : {statistics.mean(latencies):.2f} ms")
+        print(f"Latencia p50      : {statistics.median(latencies):.2f} ms")
+        print(f"Latencia p95      : {sorted_lat[p95_idx]:.2f} ms")
+        print(f"CSV exportado     : {args.output}")
+
+    expected_ok = all(r["status_code"] == 201 for r in results[: len(payloads)])
+    anomaly_ok = (anomaly_res is None) or (anomaly_res["status_code"] == 422)
+    return 0 if (expected_ok and anomaly_ok) else 2
 
 
 if __name__ == "__main__":
