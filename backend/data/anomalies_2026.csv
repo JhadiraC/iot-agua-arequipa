@@ -1,0 +1,24 @@
+archivo_origen,fila_excel,fecha,sistema,station_id,estacion,tipo_estacion,vol_util_max_hm3,nivel_embalse_msnm,volumen_util_hm3,caudal_ingreso_m3s,caudal_descarga_m3s,precipitacion_mm,evaporacion_mm,motivo_anomalia
+chili_2026_08.xlsx,13,2026-08-03,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4417.03,95386.0,,1.0,0.0,,volumen_util_hm3=95386.0 excede 120% de vol_util_max_hm3=9.09 (1049350.9%)
+chili_2026_08.xlsx,14,2026-08-04,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4417.01,31645.0,,0.9,0.0,,volumen_util_hm3=31645.0 excede 120% de vol_util_max_hm3=9.09 (348129.8%)
+chili_2026_08.xlsx,15,2026-08-05,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.99,21645.0,,0.7,0.0,,volumen_util_hm3=21645.0 excede 120% de vol_util_max_hm3=9.09 (238118.8%)
+chili_2026_08.xlsx,16,2026-08-06,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.98,11645.0,,0.7,0.0,,volumen_util_hm3=11645.0 excede 120% de vol_util_max_hm3=9.09 (128107.8%)
+chili_2026_08.xlsx,17,2026-08-07,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,446.96,1645.0,,0.6,0.0,,nivel_embalse_msnm=446.96 desvia >500 m de mediana 4417.81 m.s.n.m.; volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,18,2026-08-08,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.95,1645.0,,0.6,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,19,2026-08-09,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.94,1645.0,,0.6,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,20,2026-08-10,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.93,1645.0,,0.6,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,21,2026-08-11,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.92,1645.0,,0.2,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,22,2026-08-12,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.92,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,23,2026-08-13,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.93,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,24,2026-08-14,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.94,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,25,2026-08-15,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.95,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,26,2026-08-16,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.97,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,27,2026-08-17,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.98,1645.0,,0.0,1.9,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,28,2026-08-18,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4416.99,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,29,2026-08-19,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4417.0,1645.0,,0.0,0.0,,volumen_util_hm3=1645.0 excede 120% de vol_util_max_hm3=9.09 (18096.8%)
+chili_2026_08.xlsx,30,2026-08-20,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4417.01,41184.0,,0.0,0.0,,volumen_util_hm3=41184.0 excede 120% de vol_util_max_hm3=9.09 (453069.3%)
+chili_2026_08.xlsx,31,2026-08-21,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,4417.24,76218.0,,0.0,0.0,,volumen_util_hm3=76218.0 excede 120% de vol_util_max_hm3=9.09 (838481.8%)
+chili_2026_09.xlsx,39,2026-09-29,Chili,CHILI-BAMPUTANE,Represa Bamputañe,represa,40.0,492.77,18.45,,0.0,0.0,,nivel_embalse_msnm=492.77 desvia >500 m de mediana 4595.49 m.s.n.m.
+chili_2026_10.xlsx,27,2026-10-17,Chili,CHILI-CHALHUANCA,Represa Chalhuanca,represa,25.2,435.63,16.11,,0.0,0.0,,nivel_embalse_msnm=435.63 desvia >500 m de mediana 4305.76 m.s.n.m.
+chili_2026_11.xlsx,15,2026-11-05,Chili,CHILI-DIQUE-ESPANOLES,Represa Dique los Españoles,represa,9.09,441.42,1.45,,0.1,0.0,,nivel_embalse_msnm=441.42 desvia >500 m de mediana 4417.81 m.s.n.m.
+colca_2026_06.xlsx,24,2026-06-14,Colca,COLCA-CONDOROMA,Represa Condoroma,represa,261.132,41485.54,234.61,2.51,7.28,0.0,2.5,nivel_embalse_msnm=41485.54 desvia >500 m de mediana 4142.65 m.s.n.m.

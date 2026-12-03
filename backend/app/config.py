@@ -57,12 +57,15 @@ def get_local_db_path() -> Path:
 
 
 def get_anomalies_csv_path() -> Path:
-    """Ruta al archivo data/processed/anomalies_2026.csv generado en Fase 1."""
+    """Ruta al archivo anomalies_2026.csv (repo local o fallback dentro del contenedor backend/data/)."""
     env_path = os.environ.get("ANOMALIES_CSV_PATH", "").strip()
     if env_path:
         path = Path(env_path)
         return path if path.is_absolute() else (PROJECT_ROOT / path)
-    return PROJECT_ROOT / "data" / "processed" / "anomalies_2026.csv"
+    repo_path = PROJECT_ROOT / "data" / "processed" / "anomalies_2026.csv"
+    if repo_path.exists():
+        return repo_path
+    return BACKEND_DIR / "data" / "anomalies_2026.csv"
 
 
 def get_iot_api_key() -> str | None:
