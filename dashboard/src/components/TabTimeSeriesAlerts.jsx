@@ -9,7 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { AlertTriangle, Download } from "lucide-react";
+import { AlertTriangle, CloudSun, Download } from "lucide-react";
 import { getExportCsvUrl } from "../api/client";
 import {
   RECHARTS_LIGHT_TOOLTIP,
@@ -44,6 +44,21 @@ export function TabTimeSeriesAlerts({
     ...r,
     etiqueta: stationId ? r.fecha : `${r.fecha} (${r.station_id.split("-").slice(-1)[0]})`,
   }));
+
+  const hasNasaPrecip = chartData.some((r) => r.nasa_precip_mm != null);
+  const hasSenamhiPrecip = chartData.some((r) => r.senamhi_precip_mm != null);
+
+  const avgMetric = (key) => {
+    const vals = chartData.map((r) => r[key]).filter((v) => typeof v === "number" && !Number.isNaN(v));
+    if (vals.length === 0) return null;
+    return vals.reduce((acc, v) => acc + v, 0) / vals.length;
+  };
+  const avgTemp = avgMetric("nasa_temp_c");
+  const avgTmax = avgMetric("senamhi_tmax_c") ?? avgMetric("nasa_tmax_c");
+  const avgTmin = avgMetric("senamhi_tmin_c") ?? avgMetric("nasa_tmin_c");
+  const avgRh = avgMetric("nasa_rh_pct");
+  const avgRad = avgMetric("nasa_rad_mj_m2");
+  const hasWeatherContext = avgTemp != null || avgTmax != null || avgRh != null || avgRad != null;
 
   const exportUrl = getExportCsvUrl({
     sistema,
@@ -147,6 +162,52 @@ export function TabTimeSeriesAlerts({
         </div>
       </section>
 
+      {/* Contexto Meteorológico Multi-Fuente (NASA POWER / SENAMHI) */}
+      <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 shadow-sm">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CloudSun className="h-4 w-4 text-[#0369A1]" />
+            <h3 className="text-sm font-bold text-[#0F172A]">
+              Contexto Meteorológico (NASA POWER / SENAMHI)
+            </h3>
+          </div>
+          <span className="rounded-md bg-[#F8FAFC] px-2.5 py-0.5 text-xs font-medium text-[#475569]">
+            {hasSenamhiPrecip
+              ? "AUTODEMA + NASA POWER + SENAMHI activos"
+              : hasWeatherContext
+              ? "AUTODEMA + NASA POWER activos · SENAMHI pendiente de carga"
+              : "Sin enriquecimiento meteorológico en las lecturas filtradas"}
+          </span>
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-xs font-medium text-[#475569]">Temperatura Promedio (Máx / Mín)</p>
+            <p className="mt-1 text-lg font-bold text-[#0F172A] tabular-nums">
+              {avgTemp != null ? `${avgTemp.toFixed(1)} °C` : "—"}
+            </p>
+            <p className="text-[11px] text-[#475569]">
+              {avgTmax != null && avgTmin != null
+                ? `Máx ${avgTmax.toFixed(1)} °C · Mín ${avgTmin.toFixed(1)} °C`
+                : "Esperando datos NASA / SENAMHI"}
+            </p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-xs font-medium text-[#475569]">Humedad Relativa (NASA RH2M)</p>
+            <p className="mt-1 text-lg font-bold text-[#0369A1] tabular-nums">
+              {avgRh != null ? `${avgRh.toFixed(1)} %` : "—"}
+            </p>
+            <p className="text-[11px] text-[#475569]">Promedio del periodo filtrado</p>
+          </div>
+          <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+            <p className="text-xs font-medium text-[#475569]">Radiación Solar (NASA ALLSKY)</p>
+            <p className="mt-1 text-lg font-bold text-[#B45309] tabular-nums">
+              {avgRad != null ? `${avgRad.toFixed(2)} MJ/m²` : "—"}
+            </p>
+            <p className="text-[11px] text-[#475569]">Referencia de evaporación altoandina</p>
+          </div>
+        </div>
+      </section>
+
       {/* Gráficos de Series Temporales */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {/* 1. % de llenado y Volumen útil */}
@@ -209,11 +270,18 @@ export function TabTimeSeriesAlerts({
           )}
         </div>
 
-        {/* 2. Precipitación (mm) */}
+        {/* 2. Precipitación (mm) — Comparativa Multi-Fuente */}
         <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 shadow-sm">
-          <h3 className="mb-1 text-sm font-bold text-[#0F172A]">Precipitación Diaria (mm)</h3>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-[#0F172A]">Precipitación Diaria (mm)</h3>
+            {!hasSenamhiPrecip && (
+              <span className="text-[11px] font-medium text-[#475569]">
+                SENAMHI: sin archivos cargados aún
+              </span>
+            )}
+          </div>
           <p className="mb-3 text-xs text-[#475569]">
-            Línea de referencia en alerta de lluvia intensa (15 mm)
+            Comparativa AUTODEMA vs. NASA POWER / SENAMHI (alerta lluvia intensa ≥ 15 mm)
           </p>
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
@@ -222,6 +290,7 @@ export function TabTimeSeriesAlerts({
                 <XAxis dataKey="etiqueta" tick={{ fill: "#475569", fontSize: 10 }} minTickGap={32} />
                 <YAxis tick={{ fill: "#475569", fontSize: 11 }} unit=" mm" />
                 <Tooltip contentStyle={RECHARTS_LIGHT_TOOLTIP} />
+                <Legend wrapperStyle={{ fontSize: "11px" }} />
                 <ReferenceLine
                   y={THRESHOLDS.highPrecipMm}
                   stroke="#B45309"
@@ -231,13 +300,38 @@ export function TabTimeSeriesAlerts({
                 <Line
                   type="monotone"
                   dataKey="precipitacion_mm"
-                  name="Precipitación (mm)"
+                  name="AUTODEMA (mm)"
                   stroke="#2563EB"
                   strokeWidth={2}
                   dot={false}
                   connectNulls
                   isAnimationActive={false}
                 />
+                {hasNasaPrecip && (
+                  <Line
+                    type="monotone"
+                    dataKey="nasa_precip_mm"
+                    name="NASA POWER (mm)"
+                    stroke="#0D9488"
+                    strokeWidth={1.8}
+                    strokeDasharray="4 2"
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
+                {hasSenamhiPrecip && (
+                  <Line
+                    type="monotone"
+                    dataKey="senamhi_precip_mm"
+                    name="SENAMHI (mm)"
+                    stroke="#7C3AED"
+                    strokeWidth={1.8}
+                    dot={false}
+                    connectNulls
+                    isAnimationActive={false}
+                  />
+                )}
               </LineChart>
             </ResponsiveContainer>
           </div>

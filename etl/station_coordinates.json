@@ -1,0 +1,129 @@
+{
+  "_metadata": {
+    "description": "Coordenadas geograficas (WGS84) de las 11 estaciones SIMHEI - AUTODEMA (Sistemas Chili y Colca, Arequipa).",
+    "note": "CHILI-EL-PANE esta verificada con literatura cientifica (Alvarez Cabana et al., 2026). Las estaciones con verified=false deben revisarse manualmente antes de la entrega final."
+  },
+  "stations": [
+    {
+      "station_id": "CHILI-EL-PANE",
+      "estacion": "Represa El Pañe",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -15.0700,
+      "lon": -70.9764,
+      "elev_msnm": 4580,
+      "verified": true,
+      "source_note": "Verificada en Alvarez Cabana et al. (Environments, MDPI, 2026)"
+    },
+    {
+      "station_id": "CHILI-AGUADA-BLANCA",
+      "estacion": "Represa Aguada Blanca",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -16.2350,
+      "lon": -71.3510,
+      "elev_msnm": 3670,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "CHILI-BAMPUTANE",
+      "estacion": "Represa Bamputañe",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -15.2760,
+      "lon": -71.0950,
+      "elev_msnm": 4595,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca alta Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "CHILI-CHALHUANCA",
+      "estacion": "Represa Chalhuanca",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -15.7020,
+      "lon": -71.1580,
+      "elev_msnm": 4306,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "CHILI-DIQUE-ESPANOLES",
+      "estacion": "Represa Dique los Españoles",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -15.2070,
+      "lon": -71.0360,
+      "elev_msnm": 4418,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca alta Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "CHILI-EL-FRAYLE",
+      "estacion": "Represa El Frayle",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -16.1220,
+      "lon": -71.1890,
+      "elev_msnm": 4010,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "CHILI-PILLONES",
+      "estacion": "Represa Pillones",
+      "sistema": "Chili",
+      "tipo_estacion": "represa",
+      "lat": -15.9670,
+      "lon": -71.2130,
+      "elev_msnm": 4400,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca Chili; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "COLCA-CONDOROMA",
+      "estacion": "Represa Condoroma",
+      "sistema": "Colca",
+      "tipo_estacion": "represa",
+      "lat": -15.3240,
+      "lon": -71.1530,
+      "elev_msnm": 4143,
+      "verified": false,
+      "source_note": "Coordenada referencial cuenca alta Colca; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "COLCA-TUTI",
+      "estacion": "Bocatoma Tuti",
+      "sistema": "Colca",
+      "tipo_estacion": "bocatoma",
+      "lat": -15.5440,
+      "lon": -71.5470,
+      "elev_msnm": 3790,
+      "verified": false,
+      "source_note": "Coordenada referencial valle del Colca; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "COLCA-PITAY",
+      "estacion": "Bocatoma Pitay",
+      "sistema": "Colca",
+      "tipo_estacion": "bocatoma",
+      "lat": -16.2980,
+      "lon": -72.1850,
+      "elev_msnm": 1590,
+      "verified": false,
+      "source_note": "Coordenada referencial Majes-Siguas; verificar manualmente con ficha AUTODEMA"
+    },
+    {
+      "station_id": "COLCA-SANTA-RITA",
+      "estacion": "Bocatoma Santa Rita",
+      "sistema": "Colca",
+      "tipo_estacion": "bocatoma",
+      "lat": -16.4930,
+      "lon": -72.1150,
+      "elev_msnm": 1270,
+      "verified": false,
+      "source_note": "Coordenada referencial Santa Rita de Siguas; verificar manualmente con ficha AUTODEMA"
+    }
+  ]
+}

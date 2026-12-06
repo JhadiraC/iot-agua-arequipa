@@ -34,6 +34,17 @@ class TelemetryIn(BaseModel):
     precipitacion_mm: float | None = Field(default=None, ge=0.0)
     evaporacion_mm: float | None = Field(default=None, ge=0.0)
 
+    # Enriquecimiento meteorologico multi-fuente (opcional, 100% retrocompatible)
+    nasa_precip_mm: float | None = Field(default=None, ge=0.0)
+    nasa_temp_c: float | None = Field(default=None, ge=-40.0, le=60.0)
+    nasa_tmax_c: float | None = Field(default=None, ge=-40.0, le=60.0)
+    nasa_tmin_c: float | None = Field(default=None, ge=-40.0, le=60.0)
+    nasa_rh_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    nasa_rad_mj_m2: float | None = Field(default=None, ge=0.0)
+    senamhi_precip_mm: float | None = Field(default=None, ge=0.0)
+    senamhi_tmax_c: float | None = Field(default=None, ge=-40.0, le=60.0)
+    senamhi_tmin_c: float | None = Field(default=None, ge=-40.0, le=60.0)
+
     @model_validator(mode="after")
     def validate_physical_bounds(self) -> TelemetryIn:
         metrics = (
@@ -102,6 +113,15 @@ class LastReading(BaseModel):
     caudal_descarga_m3s: float | None = None
     precipitacion_mm: float | None = None
     evaporacion_mm: float | None = None
+    nasa_precip_mm: float | None = None
+    nasa_temp_c: float | None = None
+    nasa_tmax_c: float | None = None
+    nasa_tmin_c: float | None = None
+    nasa_rh_pct: float | None = None
+    nasa_rad_mj_m2: float | None = None
+    senamhi_precip_mm: float | None = None
+    senamhi_tmax_c: float | None = None
+    senamhi_tmin_c: float | None = None
 
 
 class StationStatus(BaseModel):

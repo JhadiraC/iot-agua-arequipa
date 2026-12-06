@@ -81,3 +81,37 @@ def test_invalid_storage_mode_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("STORAGE_MODE", "oracle")
     with pytest.raises(ValueError, match="Unsupported STORAGE_MODE"):
         get_storage_mode()
+
+
+def test_multisource_pluviometer_discrepancy_alert() -> None:
+    # AUTODEMA=0.0 mm pero NASA >= 15 mm -> activa DISCREPANCIA_PLUVIOMETRO
+    is_alert, severity, codes, reasons = evaluate_alerts(
+        porcentaje_llenado=55.0,
+        precipitacion_mm=0.0,
+        nasa_precip_mm=18.5,
+    )
+    assert is_alert is True
+    assert severity == "ADVERTENCIA"
+    assert codes == ["DISCREPANCIA_PLUVIOMETRO"]
+    assert "NASA POWER=18.5 mm" in reasons[0]
+
+    # AUTODEMA=0.0 mm y SENAMHI >= 15 mm -> tambien activa DISCREPANCIA_PLUVIOMETRO
+    is_alert_s, sev_s, codes_s, reasons_s = evaluate_alerts(
+        porcentaje_llenado=55.0,
+        precipitacion_mm=0.0,
+        senamhi_precip_mm=16.0,
+    )
+    assert is_alert_s is True
+    assert sev_s == "ADVERTENCIA"
+    assert codes_s == ["DISCREPANCIA_PLUVIOMETRO"]
+    assert "SENAMHI=16.0 mm" in reasons_s[0]
+
+    # Si AUTODEMA reporta lluvia > 0.0 mm no se dispara discrepancia de pluviometro atascado
+    is_alert_ok, sev_ok, codes_ok, _ = evaluate_alerts(
+        porcentaje_llenado=55.0,
+        precipitacion_mm=2.5,
+        nasa_precip_mm=18.5,
+    )
+    assert is_alert_ok is False
+    assert sev_ok == "NORMAL"
+    assert codes_ok == []

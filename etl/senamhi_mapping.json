@@ -1,0 +1,54 @@
+{
+  "_metadata": {
+    "description": "Asignacion geografica con prioridad primaria + respaldo (combine_first en orden de lista) desde los 9 Excel oficiales de SENAMHI (hoja REPORTE) hacia cada station_id de AUTODEMA.",
+    "trace_precip_mm": 0.05
+  },
+  "station_priority": {
+    "CHILI-EL-PANE": [
+      "chili_imata_MET_ECO.xlsx",
+      "chili_imata_MET_EMA.xlsx"
+    ],
+    "CHILI-BAMPUTANE": [
+      "chili_imata_MET_ECO.xlsx",
+      "chili_imata_MET_EMA.xlsx"
+    ],
+    "CHILI-DIQUE-ESPANOLES": [
+      "chili_imata_MET_ECO.xlsx",
+      "chili_imata_MET_EMA.xlsx"
+    ],
+    "CHILI-CHALHUANCA": [
+      "chili_imata_MET_ECO.xlsx",
+      "chili_imata_MET_EMA.xlsx"
+    ],
+    "CHILI-PILLONES": [
+      "chili_pillones_MET_CO.xlsx",
+      "chili_pillones_MET_EMA.xlsx"
+    ],
+    "CHILI-EL-FRAYLE": [
+      "chili_el_frayle_MET_CO.xlsx",
+      "chili_pillones_MET_CO.xlsx",
+      "chili_pillones_MET_EMA.xlsx"
+    ],
+    "CHILI-AGUADA-BLANCA": [
+      "chili_el_frayle_MET_CO.xlsx",
+      "chili_pillones_MET_CO.xlsx",
+      "chili_pillones_MET_EMA.xlsx"
+    ],
+    "COLCA-CONDOROMA": [
+      "colca_chivay_MET_CO.xlsx",
+      "colca_chivay_MET_EAMA.xlsx"
+    ],
+    "COLCA-TUTI": [
+      "colca_chivay_MET_CO.xlsx",
+      "colca_chivay_MET_EAMA.xlsx"
+    ],
+    "COLCA-PITAY": [
+      "colca_pampa_majes_MET_MAP.xlsx",
+      "colca_pampa_majes_MET_EMA.xlsx"
+    ],
+    "COLCA-SANTA-RITA": [
+      "colca_pampa_majes_MET_MAP.xlsx",
+      "colca_pampa_majes_MET_EMA.xlsx"
+    ]
+  }
+}

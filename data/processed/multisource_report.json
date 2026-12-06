@@ -1,0 +1,191 @@
+{
+  "generated_at_utc": "2026-12-06T20:53:49Z",
+  "master_source": "SIMHEI - AUTODEMA 2026",
+  "filas_totales_maestra": 3681,
+  "cobertura_por_fuente": {
+    "autodema": {
+      "filas_con_datos": 3681,
+      "porcentaje_cobertura": 100.0
+    },
+    "nasa_power": {
+      "filas_con_datos": 3662,
+      "porcentaje_cobertura": 99.48,
+      "columnas": [
+        "nasa_precip_mm",
+        "nasa_temp_c",
+        "nasa_tmax_c",
+        "nasa_tmin_c",
+        "nasa_rh_pct",
+        "nasa_rad_mj_m2"
+      ]
+    },
+    "senamhi": {
+      "filas_con_datos": 3681,
+      "porcentaje_cobertura": 100.0,
+      "columnas": [
+        "senamhi_precip_mm",
+        "senamhi_tmax_c",
+        "senamhi_tmin_c"
+      ],
+      "estado": "Con datos reales cargados"
+    }
+  },
+  "cobertura_por_sistema": {
+    "Chili": {
+      "filas_autodema": 2337,
+      "cobertura_nasa_pct": 99.4,
+      "cobertura_senamhi_pct": 100.0
+    },
+    "Colca": {
+      "filas_autodema": 1344,
+      "cobertura_nasa_pct": 99.63,
+      "cobertura_senamhi_pct": 100.0
+    }
+  },
+  "cobertura_por_estacion": [
+    {
+      "station_id": "CHILI-AGUADA-BLANCA",
+      "sistema": "Chili",
+      "filas_autodema": 337,
+      "cobertura_nasa_pct": 99.41,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-BAMPUTANE",
+      "sistema": "Chili",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.4,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-CHALHUANCA",
+      "sistema": "Chili",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.4,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-DIQUE-ESPANOLES",
+      "sistema": "Chili",
+      "filas_autodema": 317,
+      "cobertura_nasa_pct": 99.37,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-EL-FRAYLE",
+      "sistema": "Chili",
+      "filas_autodema": 337,
+      "cobertura_nasa_pct": 99.41,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-EL-PANE",
+      "sistema": "Chili",
+      "filas_autodema": 337,
+      "cobertura_nasa_pct": 99.41,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "CHILI-PILLONES",
+      "sistema": "Chili",
+      "filas_autodema": 337,
+      "cobertura_nasa_pct": 99.41,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "COLCA-CONDOROMA",
+      "sistema": "Colca",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.4,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "COLCA-PITAY",
+      "sistema": "Colca",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.7,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "COLCA-SANTA-RITA",
+      "sistema": "Colca",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.7,
+      "cobertura_senamhi_pct": 100.0
+    },
+    {
+      "station_id": "COLCA-TUTI",
+      "sistema": "Colca",
+      "filas_autodema": 336,
+      "cobertura_nasa_pct": 99.7,
+      "cobertura_senamhi_pct": 100.0
+    }
+  ],
+  "discrepancias_pluviometro": {
+    "total": 8,
+    "por_nasa": 8,
+    "por_senamhi": 0,
+    "ejemplos": [
+      {
+        "fecha": "2026-01-11",
+        "station_id": "CHILI-AGUADA-BLANCA",
+        "autodema_mm": 0.0,
+        "nasa_mm": 19.12,
+        "senamhi_mm": 0.1
+      },
+      {
+        "fecha": "2026-01-11",
+        "station_id": "CHILI-EL-FRAYLE",
+        "autodema_mm": 0.0,
+        "nasa_mm": 19.12,
+        "senamhi_mm": 0.1
+      },
+      {
+        "fecha": "2026-11-02",
+        "station_id": "CHILI-CHALHUANCA",
+        "autodema_mm": 0.0,
+        "nasa_mm": 16.01,
+        "senamhi_mm": 0.0
+      },
+      {
+        "fecha": "2026-11-02",
+        "station_id": "CHILI-DIQUE-ESPANOLES",
+        "autodema_mm": 0.0,
+        "nasa_mm": 30.37,
+        "senamhi_mm": 0.0
+      },
+      {
+        "fecha": "2026-11-02",
+        "station_id": "CHILI-EL-PANE",
+        "autodema_mm": 0.0,
+        "nasa_mm": 30.37,
+        "senamhi_mm": 0.0
+      },
+      {
+        "fecha": "2026-11-02",
+        "station_id": "COLCA-CONDOROMA",
+        "autodema_mm": 0.0,
+        "nasa_mm": 16.01,
+        "senamhi_mm": 0.0
+      },
+      {
+        "fecha": "2026-11-02",
+        "station_id": "COLCA-TUTI",
+        "autodema_mm": 0.0,
+        "nasa_mm": 16.01,
+        "senamhi_mm": 0.0
+      },
+      {
+        "fecha": "2026-11-29",
+        "station_id": "CHILI-AGUADA-BLANCA",
+        "autodema_mm": 0.0,
+        "nasa_mm": 23.69,
+        "senamhi_mm": 9.8
+      }
+    ]
+  },
+  "outputs": {
+    "multisource_csv": "data/processed/multisource_2026_all_stations.csv",
+    "report_json": "data/processed/multisource_report.json"
+  }
+}

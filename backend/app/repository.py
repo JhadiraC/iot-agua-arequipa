@@ -104,6 +104,15 @@ class SQLiteLocalRepository(TelemetryRepository):
                     caudal_descarga_m3s REAL,
                     precipitacion_mm REAL,
                     evaporacion_mm REAL,
+                    nasa_precip_mm REAL,
+                    nasa_temp_c REAL,
+                    nasa_tmax_c REAL,
+                    nasa_tmin_c REAL,
+                    nasa_rh_pct REAL,
+                    nasa_rad_mj_m2 REAL,
+                    senamhi_precip_mm REAL,
+                    senamhi_tmax_c REAL,
+                    senamhi_tmin_c REAL,
                     is_alert INTEGER NOT NULL,
                     alert_severity TEXT NOT NULL,
                     alert_codes TEXT NOT NULL,
@@ -111,6 +120,24 @@ class SQLiteLocalRepository(TelemetryRepository):
                 )
                 """
             )
+            # Migracion segura no destructiva para bases SQLite preexistentes
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(telemetry)").fetchall()
+            }
+            for col_name in (
+                "nasa_precip_mm",
+                "nasa_temp_c",
+                "nasa_tmax_c",
+                "nasa_tmin_c",
+                "nasa_rh_pct",
+                "nasa_rad_mj_m2",
+                "senamhi_precip_mm",
+                "senamhi_tmax_c",
+                "senamhi_tmin_c",
+            ):
+                if col_name not in existing_cols:
+                    conn.execute(f"ALTER TABLE telemetry ADD COLUMN {col_name} REAL")
             conn.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_telemetry_filters
@@ -161,6 +188,8 @@ class SQLiteLocalRepository(TelemetryRepository):
         is_alert, severity, codes, reasons = evaluate_alerts(
             porcentaje_llenado=payload.porcentaje_llenado,
             precipitacion_mm=payload.precipitacion_mm,
+            nasa_precip_mm=payload.nasa_precip_mm,
+            senamhi_precip_mm=payload.senamhi_precip_mm,
         )
 
         record = TelemetryRecord(
@@ -184,6 +213,15 @@ class SQLiteLocalRepository(TelemetryRepository):
             caudal_descarga_m3s=payload.caudal_descarga_m3s,
             precipitacion_mm=payload.precipitacion_mm,
             evaporacion_mm=payload.evaporacion_mm,
+            nasa_precip_mm=payload.nasa_precip_mm,
+            nasa_temp_c=payload.nasa_temp_c,
+            nasa_tmax_c=payload.nasa_tmax_c,
+            nasa_tmin_c=payload.nasa_tmin_c,
+            nasa_rh_pct=payload.nasa_rh_pct,
+            nasa_rad_mj_m2=payload.nasa_rad_mj_m2,
+            senamhi_precip_mm=payload.senamhi_precip_mm,
+            senamhi_tmax_c=payload.senamhi_tmax_c,
+            senamhi_tmin_c=payload.senamhi_tmin_c,
         )
 
         with self._connect() as conn:
@@ -194,8 +232,11 @@ class SQLiteLocalRepository(TelemetryRepository):
                     ingested_at, vol_util_max_hm3, nivel_embalse_msnm,
                     volumen_util_hm3, porcentaje_llenado, caudal_ingreso_m3s,
                     caudal_descarga_m3s, precipitacion_mm, evaporacion_mm,
+                    nasa_precip_mm, nasa_temp_c, nasa_tmax_c, nasa_tmin_c,
+                    nasa_rh_pct, nasa_rad_mj_m2, senamhi_precip_mm,
+                    senamhi_tmax_c, senamhi_tmin_c,
                     is_alert, alert_severity, alert_codes, alert_reasons
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     record.id,
@@ -213,6 +254,15 @@ class SQLiteLocalRepository(TelemetryRepository):
                     record.caudal_descarga_m3s,
                     record.precipitacion_mm,
                     record.evaporacion_mm,
+                    record.nasa_precip_mm,
+                    record.nasa_temp_c,
+                    record.nasa_tmax_c,
+                    record.nasa_tmin_c,
+                    record.nasa_rh_pct,
+                    record.nasa_rad_mj_m2,
+                    record.senamhi_precip_mm,
+                    record.senamhi_tmax_c,
+                    record.senamhi_tmin_c,
                     int(record.is_alert),
                     record.alert_severity,
                     json.dumps(record.alert_codes, ensure_ascii=False),
@@ -313,6 +363,15 @@ class SQLiteLocalRepository(TelemetryRepository):
                 caudal_descarga_m3s=row["caudal_descarga_m3s"],
                 precipitacion_mm=row["precipitacion_mm"],
                 evaporacion_mm=row["evaporacion_mm"],
+                nasa_precip_mm=row["nasa_precip_mm"],
+                nasa_temp_c=row["nasa_temp_c"],
+                nasa_tmax_c=row["nasa_tmax_c"],
+                nasa_tmin_c=row["nasa_tmin_c"],
+                nasa_rh_pct=row["nasa_rh_pct"],
+                nasa_rad_mj_m2=row["nasa_rad_mj_m2"],
+                senamhi_precip_mm=row["senamhi_precip_mm"],
+                senamhi_tmax_c=row["senamhi_tmax_c"],
+                senamhi_tmin_c=row["senamhi_tmin_c"],
                 is_alert=bool(row["is_alert"]),
                 alert_severity=row["alert_severity"],
                 alert_codes=json.loads(row["alert_codes"]),
@@ -552,6 +611,8 @@ class FirestoreRepository(TelemetryRepository):
         is_alert, severity, codes, reasons = evaluate_alerts(
             porcentaje_llenado=payload.porcentaje_llenado,
             precipitacion_mm=payload.precipitacion_mm,
+            nasa_precip_mm=payload.nasa_precip_mm,
+            senamhi_precip_mm=payload.senamhi_precip_mm,
         )
 
         doc_ref = self.client.collection(self.TELEMETRY_COLLECTION).document()
@@ -585,6 +646,15 @@ class FirestoreRepository(TelemetryRepository):
                 "caudal_descarga_m3s": payload.caudal_descarga_m3s,
                 "precipitacion_mm": payload.precipitacion_mm,
                 "evaporacion_mm": payload.evaporacion_mm,
+                "nasa_precip_mm": payload.nasa_precip_mm,
+                "nasa_temp_c": payload.nasa_temp_c,
+                "nasa_tmax_c": payload.nasa_tmax_c,
+                "nasa_tmin_c": payload.nasa_tmin_c,
+                "nasa_rh_pct": payload.nasa_rh_pct,
+                "nasa_rad_mj_m2": payload.nasa_rad_mj_m2,
+                "senamhi_precip_mm": payload.senamhi_precip_mm,
+                "senamhi_tmax_c": payload.senamhi_tmax_c,
+                "senamhi_tmin_c": payload.senamhi_tmin_c,
             },
             "is_alert": is_alert,
             "alert_severity": severity,

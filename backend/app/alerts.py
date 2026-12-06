@@ -13,8 +13,10 @@ from app.schemas import SeveridadAlerta
 def evaluate_alerts(
     porcentaje_llenado: float | None = None,
     precipitacion_mm: float | None = None,
+    nasa_precip_mm: float | None = None,
+    senamhi_precip_mm: float | None = None,
 ) -> tuple[bool, SeveridadAlerta, list[str], list[str]]:
-    """Evalua umbrales y devuelve (is_alert, severidad, codigos, motivos)."""
+    """Evalua umbrales AUTODEMA y validacion cruzada multi-fuente (NASA / SENAMHI)."""
     codes: list[str] = []
     reasons: list[str] = []
     severity: SeveridadAlerta = "NORMAL"
@@ -41,5 +43,21 @@ def evaluate_alerts(
         )
         if severity != "CRITICA":
             severity = "ADVERTENCIA"
+
+    # Validacion cruzada multi-fuente (no destructiva): pluviometro en 0.0 mm vs lluvia >= 15 mm externa
+    if precipitacion_mm is not None and precipitacion_mm == 0.0:
+        external_sources: list[str] = []
+        if nasa_precip_mm is not None and nasa_precip_mm >= HIGH_PRECIPITATION_MM:
+            external_sources.append(f"NASA POWER={nasa_precip_mm:.1f} mm")
+        if senamhi_precip_mm is not None and senamhi_precip_mm >= HIGH_PRECIPITATION_MM:
+            external_sources.append(f"SENAMHI={senamhi_precip_mm:.1f} mm")
+        if external_sources:
+            codes.append("DISCREPANCIA_PLUVIOMETRO")
+            reasons.append(
+                "Discrepancia de pluviómetro: AUTODEMA=0.0 mm frente a "
+                + " / ".join(external_sources)
+            )
+            if severity != "CRITICA":
+                severity = "ADVERTENCIA"
 
     return (len(codes) > 0, severity, codes, reasons)

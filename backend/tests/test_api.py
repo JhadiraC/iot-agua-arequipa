@@ -319,3 +319,53 @@ def test_autodema_2026_all_stations_csv_compatibility(
     summary = client.get("/api/v1/summary").json()
     assert summary["total_lecturas"] == 15
     assert summary["total_estaciones"] >= 8
+
+
+def test_ingest_classic_and_multisource_payloads(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    """Verifica compatibilidad retroactiva (clasico) + ingesta multi-fuente y alerta cruzada."""
+    # 1. Payload clasico sin campos NASA/SENAMHI -> 201
+    classic_resp = client.post(
+        "/api/v1/telemetry",
+        json=_dam_payload(fecha="2026-06-01", precipitacion_mm=1.0),
+        headers=auth_headers,
+    )
+    assert classic_resp.status_code == 201
+    classic_body = classic_resp.json()
+    assert classic_body["nasa_precip_mm"] is None
+    assert classic_body["senamhi_precip_mm"] is None
+    assert classic_body["is_alert"] is False
+
+    # 2. Payload multi-fuente completo con discrepancia de pluviometro -> 201 + DISCREPANCIA_PLUVIOMETRO
+    multi_payload = {
+        **_dam_payload(fecha="2026-06-02", precipitacion_mm=0.0),
+        "nasa_precip_mm": 19.4,
+        "nasa_temp_c": 4.2,
+        "nasa_tmax_c": 11.8,
+        "nasa_tmin_c": -3.1,
+        "nasa_rh_pct": 64.5,
+        "nasa_rad_mj_m2": 21.3,
+        "senamhi_precip_mm": 17.2,
+        "senamhi_tmax_c": 12.0,
+        "senamhi_tmin_c": -2.8,
+    }
+    multi_resp = client.post(
+        "/api/v1/telemetry",
+        json=multi_payload,
+        headers=auth_headers,
+    )
+    assert multi_resp.status_code == 201
+    multi_body = multi_resp.json()
+    assert multi_body["nasa_precip_mm"] == 19.4
+    assert multi_body["nasa_rad_mj_m2"] == 21.3
+    assert multi_body["senamhi_precip_mm"] == 17.2
+    assert multi_body["is_alert"] is True
+    assert multi_body["alert_severity"] == "ADVERTENCIA"
+    assert "DISCREPANCIA_PLUVIOMETRO" in multi_body["alert_codes"]
+
+    # 3. Exportacion CSV incluye las columnas multi-fuente
+    csv_resp = client.get("/api/v1/export/csv", params={"station_id": "CHILI-EL-PANE"})
+    assert csv_resp.status_code == 200
+    assert "nasa_precip_mm" in csv_resp.text
+    assert "senamhi_precip_mm" in csv_resp.text

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import statistics
 import sys
@@ -24,7 +25,9 @@ from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "autodema_2026_all_stations.csv"
+MULTISOURCE_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "multisource_2026_all_stations.csv"
+AUTODEMA_CSV_PATH = PROJECT_ROOT / "data" / "processed" / "autodema_2026_all_stations.csv"
+DEFAULT_CSV_PATH = MULTISOURCE_CSV_PATH if MULTISOURCE_CSV_PATH.exists() else AUTODEMA_CSV_PATH
 DEFAULT_OUTPUT_PATH = Path(__file__).resolve().parent / "latency_results.csv"
 
 
@@ -34,8 +37,10 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--url",
+        "--api-url",
+        dest="url",
         default=os.environ.get("API_URL", "http://127.0.0.1:8080/api/v1/telemetry"),
-        help="URL del endpoint POST /api/v1/telemetry.",
+        help="URL base de la API o endpoint completo POST /api/v1/telemetry.",
     )
     parser.add_argument(
         "--api-key",
@@ -44,9 +49,11 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--csv",
+        "--csv-path",
+        dest="csv",
         type=Path,
-        default=DEFAULT_CSV_PATH,
-        help="Ruta al CSV de entrada (default: data/processed/autodema_2026_all_stations.csv).",
+        default=None,
+        help="Ruta al CSV de entrada (default automatico: multisource_2026_all_stations.csv si existe, si no autodema_2026_all_stations.csv).",
     )
     parser.add_argument(
         "--only-represas",
@@ -97,43 +104,67 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _opt_float(val: str | None) -> float | None:
-    if val is None or val.strip() == "":
+def _opt_float(val: Any) -> float | None:
+    if val is None:
         return None
-    return float(val)
+    text = str(val).strip()
+    if text == "" or text.lower() in ("nan", "na", "null", "none", "<na>"):
+        return None
+    try:
+        num = float(text)
+    except ValueError:
+        return None
+    if math.isnan(num) or math.isinf(num):
+        return None
+    return num
+
+
+def resolve_input_csv(csv_path: Path | None) -> Path:
+    if csv_path is not None:
+        return csv_path
+    return MULTISOURCE_CSV_PATH if MULTISOURCE_CSV_PATH.exists() else AUTODEMA_CSV_PATH
 
 
 def load_telemetry_rows(
-    csv_path: Path,
+    csv_path: Path | None,
     only_represas: bool = False,
     limit: int = 0,
 ) -> list[dict[str, Any]]:
-    """Carga el CSV AUTODEMA 2026 y lo transforma al esquema TelemetryIn en espanol."""
-    if not csv_path.exists():
-        raise FileNotFoundError(f"No se encontro el CSV: {csv_path}")
+    """Carga el CSV multi-fuente (o AUTODEMA) y lo transforma al esquema TelemetryIn."""
+    resolved = resolve_input_csv(csv_path)
+    if not resolved.exists():
+        raise FileNotFoundError(f"No se encontro el CSV: {resolved}")
 
     payloads: list[dict[str, Any]] = []
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+    with resolved.open("r", encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
             if only_represas and row.get("tipo_estacion", "").strip() != "represa":
                 continue
-            payloads.append(
-                {
-                    "fecha": row["fecha"].strip(),
-                    "sistema": row["sistema"].strip(),
-                    "station_id": row["station_id"].strip(),
-                    "estacion": row["estacion"].strip(),
-                    "tipo_estacion": row["tipo_estacion"].strip(),
-                    "vol_util_max_hm3": _opt_float(row.get("vol_util_max_hm3")),
-                    "nivel_embalse_msnm": _opt_float(row.get("nivel_embalse_msnm")),
-                    "volumen_util_hm3": _opt_float(row.get("volumen_util_hm3")),
-                    "porcentaje_llenado": _opt_float(row.get("porcentaje_llenado")),
-                    "caudal_ingreso_m3s": _opt_float(row.get("caudal_ingreso_m3s")),
-                    "caudal_descarga_m3s": _opt_float(row.get("caudal_descarga_m3s")),
-                    "precipitacion_mm": _opt_float(row.get("precipitacion_mm")),
-                    "evaporacion_mm": _opt_float(row.get("evaporacion_mm")),
-                }
-            )
+            payload: dict[str, Any] = {
+                "fecha": row["fecha"].strip(),
+                "sistema": row["sistema"].strip(),
+                "station_id": row["station_id"].strip(),
+                "estacion": row["estacion"].strip(),
+                "tipo_estacion": row["tipo_estacion"].strip(),
+                "vol_util_max_hm3": _opt_float(row.get("vol_util_max_hm3")),
+                "nivel_embalse_msnm": _opt_float(row.get("nivel_embalse_msnm")),
+                "volumen_util_hm3": _opt_float(row.get("volumen_util_hm3")),
+                "porcentaje_llenado": _opt_float(row.get("porcentaje_llenado")),
+                "caudal_ingreso_m3s": _opt_float(row.get("caudal_ingreso_m3s")),
+                "caudal_descarga_m3s": _opt_float(row.get("caudal_descarga_m3s")),
+                "precipitacion_mm": _opt_float(row.get("precipitacion_mm")),
+                "evaporacion_mm": _opt_float(row.get("evaporacion_mm")),
+                "nasa_precip_mm": _opt_float(row.get("nasa_precip_mm")),
+                "nasa_temp_c": _opt_float(row.get("nasa_temp_c")),
+                "nasa_tmax_c": _opt_float(row.get("nasa_tmax_c")),
+                "nasa_tmin_c": _opt_float(row.get("nasa_tmin_c")),
+                "nasa_rh_pct": _opt_float(row.get("nasa_rh_pct")),
+                "nasa_rad_mj_m2": _opt_float(row.get("nasa_rad_mj_m2")),
+                "senamhi_precip_mm": _opt_float(row.get("senamhi_precip_mm")),
+                "senamhi_tmax_c": _opt_float(row.get("senamhi_tmax_c")),
+                "senamhi_tmin_c": _opt_float(row.get("senamhi_tmin_c")),
+            }
+            payloads.append(payload)
             if limit > 0 and len(payloads) >= limit:
                 break
     return payloads
@@ -238,6 +269,11 @@ def export_latency_csv(results: list[dict[str, Any]], output_path: Path) -> None
 
 def main() -> int:
     args = parse_args()
+    # Normalizar si el usuario pasa solo la URL base (ej. https://...onrender.com)
+    clean_url = args.url.rstrip("/")
+    if not clean_url.endswith("/api/v1/telemetry"):
+        clean_url = f"{clean_url}/api/v1/telemetry"
+    args.url = clean_url
     if not args.api_key:
         print(
             "Error: Debes proporcionar --api-key o definir la variable de entorno IOT_API_KEY.",
