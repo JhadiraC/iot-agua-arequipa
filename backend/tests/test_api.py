@@ -369,3 +369,49 @@ def test_ingest_classic_and_multisource_payloads(
     assert csv_resp.status_code == 200
     assert "nasa_precip_mm" in csv_resp.text
     assert "senamhi_precip_mm" in csv_resp.text
+
+
+def test_idempotent_upsert_by_station_and_date_preserves_latest_station_date(
+    client: TestClient, auth_headers: dict[str, str]
+) -> None:
+    """Reenviar (station_id, fecha) actualiza el mismo registro sin duplicar ni retroceder stations."""
+    # 1. Insertar fecha mas reciente (2026-12-03)
+    r_dec = client.post(
+        "/api/v1/telemetry",
+        json=_dam_payload(fecha="2026-12-03", precipitacion_mm=1.0),
+        headers=auth_headers,
+    )
+    assert r_dec.status_code == 201
+    assert r_dec.json()["id"] == "CHILI-EL-PANE_2026-12-03"
+
+    # 2. Reenviar misma fecha (2026-12-03) con datos enriquecidos NASA/SENAMHI -> mismo ID, 1 solo registro
+    r_dec_upd = client.post(
+        "/api/v1/telemetry",
+        json={
+            **_dam_payload(fecha="2026-12-03", precipitacion_mm=0.0),
+            "nasa_precip_mm": 18.0,
+            "senamhi_precip_mm": 5.5,
+        },
+        headers=auth_headers,
+    )
+    assert r_dec_upd.status_code == 201
+    assert r_dec_upd.json()["id"] == "CHILI-EL-PANE_2026-12-03"
+    assert r_dec_upd.json()["nasa_precip_mm"] == 18.0
+    assert "DISCREPANCIA_PLUVIOMETRO" in r_dec_upd.json()["alert_codes"]
+
+    # 3. Enviar fecha anterior (2026-01-05) -> no debe retroceder last_reading de stations
+    r_jan = client.post(
+        "/api/v1/telemetry",
+        json=_dam_payload(fecha="2026-01-05", precipitacion_mm=4.0),
+        headers=auth_headers,
+    )
+    assert r_jan.status_code == 201
+
+    tel = client.get("/api/v1/telemetry", params={"station_id": "CHILI-EL-PANE"}).json()
+    assert len(tel) == 2
+    assert [r["fecha"] for r in tel] == ["2026-12-03", "2026-01-05"]
+    assert tel[0]["nasa_precip_mm"] == 18.0
+
+    stations = client.get("/api/v1/stations").json()
+    assert len(stations) == 1
+    assert stations[0]["last_reading"]["fecha"] == "2026-12-03"

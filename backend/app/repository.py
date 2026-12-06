@@ -30,6 +30,11 @@ def build_station_doc_id(station_id: str) -> str:
     return station_id.replace("/", "-")
 
 
+def build_telemetry_doc_id(station_id: str, fecha: str) -> str:
+    """ID deterministico por llave natural (station_id + fecha) para upsert idempotente."""
+    return f"{build_station_doc_id(station_id)}_{fecha}"
+
+
 class TelemetryRepository(ABC):
     """Interfaz abstracta para persistencia de telemetria AUTODEMA 2026."""
 
@@ -184,7 +189,7 @@ class SQLiteLocalRepository(TelemetryRepository):
 
     def save_telemetry(self, payload: TelemetryIn) -> TelemetryRecord:
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        record_id = str(uuid.uuid4())
+        record_id = build_telemetry_doc_id(payload.station_id, payload.fecha)
         is_alert, severity, codes, reasons = evaluate_alerts(
             porcentaje_llenado=payload.porcentaje_llenado,
             precipitacion_mm=payload.precipitacion_mm,
@@ -237,6 +242,32 @@ class SQLiteLocalRepository(TelemetryRepository):
                     senamhi_tmax_c, senamhi_tmin_c,
                     is_alert, alert_severity, alert_codes, alert_reasons
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    sistema = excluded.sistema,
+                    estacion = excluded.estacion,
+                    tipo_estacion = excluded.tipo_estacion,
+                    ingested_at = excluded.ingested_at,
+                    vol_util_max_hm3 = excluded.vol_util_max_hm3,
+                    nivel_embalse_msnm = excluded.nivel_embalse_msnm,
+                    volumen_util_hm3 = excluded.volumen_util_hm3,
+                    porcentaje_llenado = excluded.porcentaje_llenado,
+                    caudal_ingreso_m3s = excluded.caudal_ingreso_m3s,
+                    caudal_descarga_m3s = excluded.caudal_descarga_m3s,
+                    precipitacion_mm = excluded.precipitacion_mm,
+                    evaporacion_mm = excluded.evaporacion_mm,
+                    nasa_precip_mm = excluded.nasa_precip_mm,
+                    nasa_temp_c = excluded.nasa_temp_c,
+                    nasa_tmax_c = excluded.nasa_tmax_c,
+                    nasa_tmin_c = excluded.nasa_tmin_c,
+                    nasa_rh_pct = excluded.nasa_rh_pct,
+                    nasa_rad_mj_m2 = excluded.nasa_rad_mj_m2,
+                    senamhi_precip_mm = excluded.senamhi_precip_mm,
+                    senamhi_tmax_c = excluded.senamhi_tmax_c,
+                    senamhi_tmin_c = excluded.senamhi_tmin_c,
+                    is_alert = excluded.is_alert,
+                    alert_severity = excluded.alert_severity,
+                    alert_codes = excluded.alert_codes,
+                    alert_reasons = excluded.alert_reasons
                 """,
                 (
                     record.id,
@@ -269,38 +300,49 @@ class SQLiteLocalRepository(TelemetryRepository):
                     json.dumps(record.alert_reasons, ensure_ascii=False),
                 ),
             )
-            conn.execute(
-                """
-                INSERT INTO stations (
-                    document_id, sistema, station_id, estacion, tipo_estacion,
-                    vol_util_max_hm3, last_reading, is_alert, alert_severity,
-                    alert_codes, alert_reasons, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(document_id) DO UPDATE SET
-                    estacion = excluded.estacion,
-                    vol_util_max_hm3 = COALESCE(excluded.vol_util_max_hm3, stations.vol_util_max_hm3),
-                    last_reading = excluded.last_reading,
-                    is_alert = excluded.is_alert,
-                    alert_severity = excluded.alert_severity,
-                    alert_codes = excluded.alert_codes,
-                    alert_reasons = excluded.alert_reasons,
-                    updated_at = excluded.updated_at
-                """,
-                (
-                    doc_id,
-                    record.sistema,
-                    record.station_id,
-                    record.estacion,
-                    record.tipo_estacion,
-                    record.vol_util_max_hm3,
-                    last_reading.model_dump_json(),
-                    int(record.is_alert),
-                    record.alert_severity,
-                    json.dumps(record.alert_codes, ensure_ascii=False),
-                    json.dumps(record.alert_reasons, ensure_ascii=False),
-                    now_iso,
-                ),
+            # Solo actualizar stations.last_reading si la fecha hidrologica es >= a la existente
+            existing_st = conn.execute(
+                "SELECT last_reading FROM stations WHERE document_id = ?",
+                (doc_id,),
+            ).fetchone()
+            existing_fecha = (
+                json.loads(existing_st["last_reading"]).get("fecha")
+                if existing_st and existing_st["last_reading"]
+                else None
             )
+            if existing_fecha is None or record.fecha >= existing_fecha:
+                conn.execute(
+                    """
+                    INSERT INTO stations (
+                        document_id, sistema, station_id, estacion, tipo_estacion,
+                        vol_util_max_hm3, last_reading, is_alert, alert_severity,
+                        alert_codes, alert_reasons, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(document_id) DO UPDATE SET
+                        estacion = excluded.estacion,
+                        vol_util_max_hm3 = COALESCE(excluded.vol_util_max_hm3, stations.vol_util_max_hm3),
+                        last_reading = excluded.last_reading,
+                        is_alert = excluded.is_alert,
+                        alert_severity = excluded.alert_severity,
+                        alert_codes = excluded.alert_codes,
+                        alert_reasons = excluded.alert_reasons,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        doc_id,
+                        record.sistema,
+                        record.station_id,
+                        record.estacion,
+                        record.tipo_estacion,
+                        record.vol_util_max_hm3,
+                        last_reading.model_dump_json(),
+                        int(record.is_alert),
+                        record.alert_severity,
+                        json.dumps(record.alert_codes, ensure_ascii=False),
+                        json.dumps(record.alert_reasons, ensure_ascii=False),
+                        now_iso,
+                    ),
+                )
             conn.commit()
 
         return record
@@ -615,9 +657,10 @@ class FirestoreRepository(TelemetryRepository):
             senamhi_precip_mm=payload.senamhi_precip_mm,
         )
 
-        doc_ref = self.client.collection(self.TELEMETRY_COLLECTION).document()
+        doc_id = build_telemetry_doc_id(payload.station_id, payload.fecha)
+        doc_ref = self.client.collection(self.TELEMETRY_COLLECTION).document(doc_id)
         record = TelemetryRecord(
-            id=doc_ref.id,
+            id=doc_id,
             ingested_at=now_iso,
             is_alert=is_alert,
             alert_severity=severity,
@@ -631,41 +674,48 @@ class FirestoreRepository(TelemetryRepository):
         station_ref = self.client.collection(self.STATIONS_COLLECTION).document(
             station_doc_id
         )
-        station_payload: dict[str, Any] = {
-            "sistema": payload.sistema,
-            "station_id": payload.station_id,
-            "estacion": payload.estacion,
-            "tipo_estacion": payload.tipo_estacion,
-            "last_reading": {
-                "fecha": payload.fecha,
-                "ingested_at": now_iso,
-                "nivel_embalse_msnm": payload.nivel_embalse_msnm,
-                "volumen_util_hm3": payload.volumen_util_hm3,
-                "porcentaje_llenado": payload.porcentaje_llenado,
-                "caudal_ingreso_m3s": payload.caudal_ingreso_m3s,
-                "caudal_descarga_m3s": payload.caudal_descarga_m3s,
-                "precipitacion_mm": payload.precipitacion_mm,
-                "evaporacion_mm": payload.evaporacion_mm,
-                "nasa_precip_mm": payload.nasa_precip_mm,
-                "nasa_temp_c": payload.nasa_temp_c,
-                "nasa_tmax_c": payload.nasa_tmax_c,
-                "nasa_tmin_c": payload.nasa_tmin_c,
-                "nasa_rh_pct": payload.nasa_rh_pct,
-                "nasa_rad_mj_m2": payload.nasa_rad_mj_m2,
-                "senamhi_precip_mm": payload.senamhi_precip_mm,
-                "senamhi_tmax_c": payload.senamhi_tmax_c,
-                "senamhi_tmin_c": payload.senamhi_tmin_c,
-            },
-            "is_alert": is_alert,
-            "alert_severity": severity,
-            "alert_codes": codes,
-            "alert_reasons": reasons,
-            "updated_at": now_iso,
-        }
-        if payload.vol_util_max_hm3 is not None:
-            station_payload["vol_util_max_hm3"] = payload.vol_util_max_hm3
+        existing_snap = station_ref.get()
+        existing_fecha = (
+            ((existing_snap.to_dict() or {}).get("last_reading") or {}).get("fecha")
+            if existing_snap.exists
+            else None
+        )
+        if existing_fecha is None or payload.fecha >= existing_fecha:
+            station_payload: dict[str, Any] = {
+                "sistema": payload.sistema,
+                "station_id": payload.station_id,
+                "estacion": payload.estacion,
+                "tipo_estacion": payload.tipo_estacion,
+                "last_reading": {
+                    "fecha": payload.fecha,
+                    "ingested_at": now_iso,
+                    "nivel_embalse_msnm": payload.nivel_embalse_msnm,
+                    "volumen_util_hm3": payload.volumen_util_hm3,
+                    "porcentaje_llenado": payload.porcentaje_llenado,
+                    "caudal_ingreso_m3s": payload.caudal_ingreso_m3s,
+                    "caudal_descarga_m3s": payload.caudal_descarga_m3s,
+                    "precipitacion_mm": payload.precipitacion_mm,
+                    "evaporacion_mm": payload.evaporacion_mm,
+                    "nasa_precip_mm": payload.nasa_precip_mm,
+                    "nasa_temp_c": payload.nasa_temp_c,
+                    "nasa_tmax_c": payload.nasa_tmax_c,
+                    "nasa_tmin_c": payload.nasa_tmin_c,
+                    "nasa_rh_pct": payload.nasa_rh_pct,
+                    "nasa_rad_mj_m2": payload.nasa_rad_mj_m2,
+                    "senamhi_precip_mm": payload.senamhi_precip_mm,
+                    "senamhi_tmax_c": payload.senamhi_tmax_c,
+                    "senamhi_tmin_c": payload.senamhi_tmin_c,
+                },
+                "is_alert": is_alert,
+                "alert_severity": severity,
+                "alert_codes": codes,
+                "alert_reasons": reasons,
+                "updated_at": now_iso,
+            }
+            if payload.vol_util_max_hm3 is not None:
+                station_payload["vol_util_max_hm3"] = payload.vol_util_max_hm3
 
-        station_ref.set(station_payload, merge=True)
+            station_ref.set(station_payload, merge=True)
         self._invalidate_caches()
         return record
 

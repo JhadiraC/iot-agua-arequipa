@@ -37,10 +37,10 @@ const TABS = [
 export default function App() {
   const [activeTab, setActiveTab] = useState("resumen");
 
-  // Filtros compartidos para Series Temporales
+  // Filtros compartidos para Series Temporales (Represa El Pañe por defecto para gráficas limpias)
   const [sistema, setSistema] = useState("Todos");
   const [tipoEstacion, setTipoEstacion] = useState("Todas");
-  const [stationId, setStationId] = useState("");
+  const [stationId, setStationId] = useState("CHILI-EL-PANE");
   const [fechaInicio, setFechaInicio] = useState("");
   const [fechaFin, setFechaFin] = useState("");
 
