@@ -117,13 +117,26 @@ def create_app() -> FastAPI:
         version="2.1.0",
     )
 
+    allowed_origins = get_allowed_origins()
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=get_allowed_origins(),
+        allow_origins=allowed_origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    def _cors_headers(request: Request) -> dict[str, str]:
+        origin = request.headers.get("origin", "")
+        if not origin:
+            return {}
+        if "*" in allowed_origins or origin in allowed_origins:
+            return {
+                "Access-Control-Allow-Origin": origin,
+                "Access-Control-Allow-Credentials": "true",
+                "Vary": "Origin",
+            }
+        return {}
 
     @application.middleware("http")
     async def track_cloud_metrics(request: Request, call_next: Any) -> Any:
@@ -174,6 +187,7 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             content={"detail": jsonable_encoder(exc.errors())},
+            headers=_cors_headers(request),
         )
 
     @application.exception_handler(Exception)
@@ -189,23 +203,29 @@ def create_app() -> FastAPI:
                         "Cambia STORAGE_MODE=local en backend/.env o espera al reinicio diario."
                     )
                 },
+                headers=_cors_headers(request),
             )
         return JSONResponse(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             content={"detail": f"Error interno del servidor: {exc.__class__.__name__}"},
+            headers=_cors_headers(request),
         )
 
     @application.get("/health", response_model=HealthResponse, tags=["Health"])
-    def health_check() -> HealthResponse:
-        return HealthResponse(status="ok", storage_mode=get_storage_mode())
+    def health_check(
+        repo: TelemetryRepository = Depends(get_repository),
+    ) -> HealthResponse:
+        return HealthResponse(status="ok", storage_mode=repo.get_effective_storage_mode())
 
     @application.get(
         "/api/v1/cloud-metrics",
         response_model=CloudMetricsResponse,
         tags=["Observability"],
     )
-    def get_cloud_metrics() -> CloudMetricsResponse:
-        return metrics_tracker.snapshot(storage_mode=get_storage_mode())
+    def get_cloud_metrics(
+        repo: TelemetryRepository = Depends(get_repository),
+    ) -> CloudMetricsResponse:
+        return metrics_tracker.snapshot(storage_mode=repo.get_effective_storage_mode())
 
     @application.post(
         "/api/v1/telemetry",

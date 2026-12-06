@@ -415,3 +415,126 @@ def test_idempotent_upsert_by_station_and_date_preserves_latest_station_date(
     stations = client.get("/api/v1/stations").json()
     assert len(stations) == 1
     assert stations[0]["last_reading"]["fecha"] == "2026-12-03"
+
+
+def test_firestore_cache_avoids_repeated_scans_and_hot_updates() -> None:
+    """Verifica que la cache TTL evita lecturas repetidas a Firestore y actualiza en caliente."""
+    from app.repository import FirestoreRepository
+    from app.schemas import TelemetryIn
+
+    class _FakeSnap:
+        def __init__(self, doc_id: str, data: dict[str, object]) -> None:
+            self.id = doc_id
+            self._data = data
+            self.exists = True
+
+        def to_dict(self) -> dict[str, object]:
+            return dict(self._data)
+
+    class _FakeDocRef:
+        def __init__(self, store: dict[str, dict[str, object]], doc_id: str) -> None:
+            self._store = store
+            self._id = doc_id
+
+        def set(self, data: dict[str, object], merge: bool = False) -> None:
+            if merge and self._id in self._store:
+                self._store[self._id].update(data)
+            else:
+                self._store[self._id] = dict(data)
+
+        def get(self) -> _FakeSnap:
+            snap = _FakeSnap(self._id, self._store.get(self._id, {}))
+            snap.exists = self._id in self._store
+            return snap
+
+    class _FakeCollection:
+        def __init__(self, name: str, store: dict[str, dict[str, object]], counters: dict[str, int]) -> None:
+            self._name = name
+            self._store = store
+            self._counters = counters
+
+        def stream(self) -> list[_FakeSnap]:
+            self._counters[self._name] = self._counters.get(self._name, 0) + 1
+            return [_FakeSnap(k, v) for k, v in self._store.items()]
+
+        def document(self, doc_id: str | None = None) -> _FakeDocRef:
+            return _FakeDocRef(self._store, doc_id or "auto-id")
+
+    class _FakeFirestoreClient:
+        def __init__(self) -> None:
+            self.stores: dict[str, dict[str, dict[str, object]]] = {
+                "telemetry": {},
+                "stations": {},
+                "anomalies": {},
+            }
+            self.stream_calls: dict[str, int] = {}
+
+        def collection(self, name: str) -> _FakeCollection:
+            return _FakeCollection(name, self.stores[name], self.stream_calls)
+
+    fake_client = _FakeFirestoreClient()
+    repo = FirestoreRepository(client=fake_client, cache_ttl_seconds=600.0)
+
+    # Sembrar 1 lectura inicial y cargar caches
+    repo.save_telemetry(TelemetryIn(**_dam_payload(fecha="2026-12-01")))
+    assert len(repo.list_telemetry(limit=50)) == 1
+    assert len(repo.list_stations()) == 1
+    assert repo.get_summary().total_lecturas == 1
+    assert fake_client.stream_calls.get("telemetry", 0) == 1
+    assert fake_client.stream_calls.get("stations", 0) == 1
+
+    # Llamadas repetidas deben servirse desde cache (0 nuevas llamadas stream)
+    for _ in range(5):
+        assert len(repo.list_telemetry(station_id="CHILI-EL-PANE", limit=50)) == 1
+        assert len(repo.list_stations()) == 1
+        assert repo.get_summary().total_lecturas == 1
+    assert fake_client.stream_calls.get("telemetry", 0) == 1
+    assert fake_client.stream_calls.get("stations", 0) == 1
+
+    # Un POST nuevo actualiza la cache en caliente sin re-escanear Firestore
+    repo.save_telemetry(TelemetryIn(**_dam_payload(fecha="2026-12-02")))
+    assert len(repo.list_telemetry(limit=50)) == 2
+    assert repo.get_summary().total_lecturas == 2
+    assert fake_client.stream_calls.get("telemetry", 0) == 1
+    assert fake_client.stream_calls.get("stations", 0) == 1
+
+
+def test_firestore_429_triggers_transparent_fallback_with_3681_rows() -> None:
+    """Ante 429 ResourceExhausted de Firestore, activa fallback con las 3,681 filas y 200 OK."""
+    from app.main import create_app, get_repository
+    from app.repository import FirestoreRepository
+
+    class ResourceExhausted(Exception):
+        pass
+
+    class _QuotaExhaustedCollection:
+        def stream(self) -> list[object]:
+            raise ResourceExhausted("429 Quota exceeded.")
+
+        def document(self, doc_id: str | None = None) -> object:
+            raise ResourceExhausted("429 Quota exceeded.")
+
+    class _QuotaExhaustedClient:
+        def collection(self, name: str) -> _QuotaExhaustedCollection:
+            return _QuotaExhaustedCollection()
+
+    fallback_repo = FirestoreRepository(client=_QuotaExhaustedClient(), cache_ttl_seconds=600.0)
+    app = create_app()
+    app.dependency_overrides[get_repository] = lambda: fallback_repo
+
+    with TestClient(app) as tc:
+        summary_resp = tc.get("/api/v1/summary")
+        assert summary_resp.status_code == 200
+        summary = summary_resp.json()
+        assert summary["total_lecturas"] == 3681
+        assert summary["total_estaciones"] == 11
+        assert summary["total_alertas"] == 545
+
+        health_resp = tc.get("/health")
+        assert health_resp.status_code == 200
+        assert health_resp.json()["storage_mode"] == "firestore (fallback-cache-429)"
+
+        stations_resp = tc.get("/api/v1/stations")
+        assert stations_resp.status_code == 200
+        assert len(stations_resp.json()) == 11
+        assert any(s["last_reading"]["fecha"] == "2026-12-03" for s in stations_resp.json())

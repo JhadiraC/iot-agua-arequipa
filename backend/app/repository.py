@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import csv
 import json
+import math
 import sqlite3
+import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
@@ -13,7 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from app.alerts import evaluate_alerts
-from app.config import get_firestore_project_id, get_local_db_path, get_storage_mode
+from app.config import (
+    get_firestore_cache_ttl_seconds,
+    get_firestore_project_id,
+    get_local_db_path,
+    get_multisource_csv_path,
+    get_storage_mode,
+)
 from app.schemas import (
     AnomalyRecord,
     LastReading,
@@ -74,6 +83,10 @@ class TelemetryRepository(ABC):
     @abstractmethod
     def list_live_anomalies(self, limit: int = 200) -> list[AnomalyRecord]:
         """Lista anomalias rechazadas en vivo."""
+
+    def get_effective_storage_mode(self) -> str:
+        """Reporta el modo de almacenamiento efectivo para /health y observabilidad."""
+        return get_storage_mode()
 
 
 class SQLiteLocalRepository(TelemetryRepository):
@@ -624,207 +637,225 @@ class SQLiteLocalRepository(TelemetryRepository):
         ]
 
 
+def _opt_float_csv(val: Any) -> float | None:
+    if val is None:
+        return None
+    txt = str(val).strip()
+    if txt == "" or txt.lower() in ("nan", "na", "null", "none", "<na>"):
+        return None
+    try:
+        num = float(txt)
+    except ValueError:
+        return None
+    return None if (math.isnan(num) or math.isinf(num)) else num
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    name = exc.__class__.__name__
+    msg = str(exc)
+    return name == "ResourceExhausted" or "429" in msg or "Quota exceeded" in msg
+
+
 class FirestoreRepository(TelemetryRepository):
-    """Repositorio Cloud Firestore optimizado para capa gratuita (TTL cache + stations)."""
+    """Repositorio Cloud Firestore con cache TTL en memoria y circuit breaker ante 429."""
 
     TELEMETRY_COLLECTION = "telemetry"
     STATIONS_COLLECTION = "stations"
     ANOMALIES_COLLECTION = "anomalies"
-    CACHE_TTL_SECONDS = 60.0
 
-    def __init__(self, project_id: str | None = None) -> None:
-        from google.cloud import firestore  # lazy import para portabilidad en modo local
+    def __init__(
+        self,
+        project_id: str | None = None,
+        client: Any = None,
+        cache_ttl_seconds: float | None = None,
+    ) -> None:
+        if client is not None:
+            self.client = client
+        else:
+            from google.cloud import firestore  # lazy import para portabilidad en modo local
 
-        self._firestore = firestore
-        self.client = (
-            firestore.Client(project=project_id) if project_id else firestore.Client()
+            self.client = (
+                firestore.Client(project=project_id) if project_id else firestore.Client()
+            )
+        self._cache_ttl = (
+            cache_ttl_seconds
+            if cache_ttl_seconds is not None
+            else get_firestore_cache_ttl_seconds()
         )
+        self._lock = threading.RLock()
+        self._telemetry_by_id: dict[str, TelemetryRecord] = {}
+        self._telemetry_loaded_at: float | None = None
+        self._stations_by_id: dict[str, StationStatus] = {}
+        self._stations_loaded_at: float | None = None
         self._summary_cache: tuple[float, SummaryResponse] | None = None
-        self._stations_cache: dict[
-            tuple[str | None, str | None], tuple[float, list[StationStatus]]
-        ] = {}
+        self._live_anomalies_cache: list[AnomalyRecord] | None = None
+        self._anomalies_loaded_at: float | None = None
+        self._fallback_until: float = 0.0
 
-    def _invalidate_caches(self) -> None:
-        self._summary_cache = None
-        self._stations_cache.clear()
+    def _is_fallback_active(self) -> bool:
+        return time.monotonic() < self._fallback_until
 
-    def save_telemetry(self, payload: TelemetryIn) -> TelemetryRecord:
+    def get_effective_storage_mode(self) -> str:
+        with self._lock:
+            if self._is_fallback_active():
+                return "firestore (fallback-cache-429)"
+            return "firestore"
+
+    def _load_csv_fallback_dataset(self) -> None:
+        """Carga las 3,681 filas limpias multi-fuente en memoria sin consultar Firestore."""
+        csv_path = get_multisource_csv_path()
+        if not csv_path.exists():
+            return
+
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        is_alert, severity, codes, reasons = evaluate_alerts(
-            porcentaje_llenado=payload.porcentaje_llenado,
-            precipitacion_mm=payload.precipitacion_mm,
-            nasa_precip_mm=payload.nasa_precip_mm,
-            senamhi_precip_mm=payload.senamhi_precip_mm,
-        )
+        telemetry_map: dict[str, TelemetryRecord] = {}
+        latest_by_station: dict[str, TelemetryRecord] = {}
 
-        doc_id = build_telemetry_doc_id(payload.station_id, payload.fecha)
-        doc_ref = self.client.collection(self.TELEMETRY_COLLECTION).document(doc_id)
-        record = TelemetryRecord(
-            id=doc_id,
-            ingested_at=now_iso,
-            is_alert=is_alert,
-            alert_severity=severity,
-            alert_codes=codes,
-            alert_reasons=reasons,
-            **payload.model_dump(),
-        )
-        doc_ref.set(record.model_dump(exclude={"id"}))
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                fecha = row["fecha"].strip()
+                station_id = row["station_id"].strip()
+                pct = _opt_float_csv(row.get("porcentaje_llenado"))
+                precip = _opt_float_csv(row.get("precipitacion_mm"))
+                nasa_p = _opt_float_csv(row.get("nasa_precip_mm"))
+                sen_p = _opt_float_csv(row.get("senamhi_precip_mm"))
 
-        station_doc_id = build_station_doc_id(payload.station_id)
-        station_ref = self.client.collection(self.STATIONS_COLLECTION).document(
-            station_doc_id
-        )
-        existing_snap = station_ref.get()
-        existing_fecha = (
-            ((existing_snap.to_dict() or {}).get("last_reading") or {}).get("fecha")
-            if existing_snap.exists
-            else None
-        )
-        if existing_fecha is None or payload.fecha >= existing_fecha:
-            station_payload: dict[str, Any] = {
-                "sistema": payload.sistema,
-                "station_id": payload.station_id,
-                "estacion": payload.estacion,
-                "tipo_estacion": payload.tipo_estacion,
-                "last_reading": {
-                    "fecha": payload.fecha,
-                    "ingested_at": now_iso,
-                    "nivel_embalse_msnm": payload.nivel_embalse_msnm,
-                    "volumen_util_hm3": payload.volumen_util_hm3,
-                    "porcentaje_llenado": payload.porcentaje_llenado,
-                    "caudal_ingreso_m3s": payload.caudal_ingreso_m3s,
-                    "caudal_descarga_m3s": payload.caudal_descarga_m3s,
-                    "precipitacion_mm": payload.precipitacion_mm,
-                    "evaporacion_mm": payload.evaporacion_mm,
-                    "nasa_precip_mm": payload.nasa_precip_mm,
-                    "nasa_temp_c": payload.nasa_temp_c,
-                    "nasa_tmax_c": payload.nasa_tmax_c,
-                    "nasa_tmin_c": payload.nasa_tmin_c,
-                    "nasa_rh_pct": payload.nasa_rh_pct,
-                    "nasa_rad_mj_m2": payload.nasa_rad_mj_m2,
-                    "senamhi_precip_mm": payload.senamhi_precip_mm,
-                    "senamhi_tmax_c": payload.senamhi_tmax_c,
-                    "senamhi_tmin_c": payload.senamhi_tmin_c,
-                },
-                "is_alert": is_alert,
-                "alert_severity": severity,
-                "alert_codes": codes,
-                "alert_reasons": reasons,
-                "updated_at": now_iso,
-            }
-            if payload.vol_util_max_hm3 is not None:
-                station_payload["vol_util_max_hm3"] = payload.vol_util_max_hm3
+                is_alert, severity, codes, reasons = evaluate_alerts(
+                    porcentaje_llenado=pct,
+                    precipitacion_mm=precip,
+                    nasa_precip_mm=nasa_p,
+                    senamhi_precip_mm=sen_p,
+                )
+                doc_id = build_telemetry_doc_id(station_id, fecha)
+                rec = TelemetryRecord(
+                    id=doc_id,
+                    fecha=fecha,
+                    sistema=row["sistema"].strip(),
+                    station_id=station_id,
+                    estacion=row["estacion"].strip(),
+                    tipo_estacion=row["tipo_estacion"].strip(),
+                    ingested_at=now_iso,
+                    vol_util_max_hm3=_opt_float_csv(row.get("vol_util_max_hm3")),
+                    nivel_embalse_msnm=_opt_float_csv(row.get("nivel_embalse_msnm")),
+                    volumen_util_hm3=_opt_float_csv(row.get("volumen_util_hm3")),
+                    porcentaje_llenado=pct,
+                    caudal_ingreso_m3s=_opt_float_csv(row.get("caudal_ingreso_m3s")),
+                    caudal_descarga_m3s=_opt_float_csv(row.get("caudal_descarga_m3s")),
+                    precipitacion_mm=precip,
+                    evaporacion_mm=_opt_float_csv(row.get("evaporacion_mm")),
+                    nasa_precip_mm=nasa_p,
+                    nasa_temp_c=_opt_float_csv(row.get("nasa_temp_c")),
+                    nasa_tmax_c=_opt_float_csv(row.get("nasa_tmax_c")),
+                    nasa_tmin_c=_opt_float_csv(row.get("nasa_tmin_c")),
+                    nasa_rh_pct=_opt_float_csv(row.get("nasa_rh_pct")),
+                    nasa_rad_mj_m2=_opt_float_csv(row.get("nasa_rad_mj_m2")),
+                    senamhi_precip_mm=sen_p,
+                    senamhi_tmax_c=_opt_float_csv(row.get("senamhi_tmax_c")),
+                    senamhi_tmin_c=_opt_float_csv(row.get("senamhi_tmin_c")),
+                    is_alert=is_alert,
+                    alert_severity=severity,
+                    alert_codes=codes,
+                    alert_reasons=reasons,
+                )
+                telemetry_map[doc_id] = rec
+                prev = latest_by_station.get(station_id)
+                if prev is None or fecha >= prev.fecha:
+                    latest_by_station[station_id] = rec
 
-            station_ref.set(station_payload, merge=True)
-        self._invalidate_caches()
-        return record
-
-    def list_telemetry(
-        self,
-        sistema: str | None = None,
-        station_id: str | None = None,
-        tipo_estacion: str | None = None,
-        only_alerts: bool = False,
-        fecha_inicio: str | None = None,
-        fecha_fin: str | None = None,
-        limit: int = 100,
-    ) -> list[TelemetryRecord]:
-        from google.api_core.exceptions import FailedPrecondition
-        from google.cloud.firestore_v1.base_query import FieldFilter
-
-        base_query = self.client.collection(self.TELEMETRY_COLLECTION)
-        if sistema:
-            base_query = base_query.where(filter=FieldFilter("sistema", "==", sistema))
-        if station_id:
-            base_query = base_query.where(
-                filter=FieldFilter("station_id", "==", station_id)
+        stations_map: dict[str, StationStatus] = {}
+        for station_id, latest in latest_by_station.items():
+            st_doc_id = build_station_doc_id(station_id)
+            stations_map[st_doc_id] = StationStatus(
+                document_id=st_doc_id,
+                sistema=latest.sistema,
+                station_id=latest.station_id,
+                estacion=latest.estacion,
+                tipo_estacion=latest.tipo_estacion,
+                vol_util_max_hm3=latest.vol_util_max_hm3,
+                last_reading=LastReading(
+                    fecha=latest.fecha,
+                    ingested_at=latest.ingested_at,
+                    nivel_embalse_msnm=latest.nivel_embalse_msnm,
+                    volumen_util_hm3=latest.volumen_util_hm3,
+                    porcentaje_llenado=latest.porcentaje_llenado,
+                    caudal_ingreso_m3s=latest.caudal_ingreso_m3s,
+                    caudal_descarga_m3s=latest.caudal_descarga_m3s,
+                    precipitacion_mm=latest.precipitacion_mm,
+                    evaporacion_mm=latest.evaporacion_mm,
+                    nasa_precip_mm=latest.nasa_precip_mm,
+                    nasa_temp_c=latest.nasa_temp_c,
+                    nasa_tmax_c=latest.nasa_tmax_c,
+                    nasa_tmin_c=latest.nasa_tmin_c,
+                    nasa_rh_pct=latest.nasa_rh_pct,
+                    nasa_rad_mj_m2=latest.nasa_rad_mj_m2,
+                    senamhi_precip_mm=latest.senamhi_precip_mm,
+                    senamhi_tmax_c=latest.senamhi_tmax_c,
+                    senamhi_tmin_c=latest.senamhi_tmin_c,
+                ),
+                is_alert=latest.is_alert,
+                alert_severity=latest.alert_severity,
+                alert_codes=latest.alert_codes,
+                alert_reasons=latest.alert_reasons,
+                updated_at=latest.ingested_at,
             )
-        if tipo_estacion:
-            base_query = base_query.where(
-                filter=FieldFilter("tipo_estacion", "==", tipo_estacion)
-            )
-        if only_alerts:
-            base_query = base_query.where(filter=FieldFilter("is_alert", "==", True))
-        if fecha_inicio:
-            base_query = base_query.where(
-                filter=FieldFilter("fecha", ">=", fecha_inicio)
-            )
-        if fecha_fin:
-            base_query = base_query.where(filter=FieldFilter("fecha", "<=", fecha_fin))
 
-        indexed_query = base_query.order_by(
-            "fecha", direction=self._firestore.Query.DESCENDING
-        ).limit(limit)
-
-        results: list[TelemetryRecord] = []
-        try:
-            for snap in indexed_query.stream():
-                data = snap.to_dict() or {}
-                results.append(TelemetryRecord(id=snap.id, **data))
-            return results
-        except FailedPrecondition:
-            fallback_query = self.client.collection(self.TELEMETRY_COLLECTION)
-            if station_id:
-                fallback_query = fallback_query.where(
-                    filter=FieldFilter("station_id", "==", station_id)
-                )
-            elif sistema:
-                fallback_query = fallback_query.where(
-                    filter=FieldFilter("sistema", "==", sistema)
-                )
-            elif tipo_estacion:
-                fallback_query = fallback_query.where(
-                    filter=FieldFilter("tipo_estacion", "==", tipo_estacion)
-                )
-            elif only_alerts:
-                fallback_query = fallback_query.where(
-                    filter=FieldFilter("is_alert", "==", True)
-                )
-
-            for snap in fallback_query.stream():
-                data = snap.to_dict() or {}
-                rec = TelemetryRecord(id=snap.id, **data)
-                if sistema and rec.sistema != sistema:
-                    continue
-                if station_id and rec.station_id != station_id:
-                    continue
-                if tipo_estacion and rec.tipo_estacion != tipo_estacion:
-                    continue
-                if only_alerts and not rec.is_alert:
-                    continue
-                if fecha_inicio and rec.fecha < fecha_inicio:
-                    continue
-                if fecha_fin and rec.fecha > fecha_fin:
-                    continue
-                results.append(rec)
-
-            results.sort(key=lambda r: (r.fecha, r.ingested_at), reverse=True)
-            return results[:limit]
-
-    def list_stations(
-        self,
-        sistema: str | None = None,
-        tipo_estacion: str | None = None,
-    ) -> list[StationStatus]:
-        cache_key = (sistema, tipo_estacion)
         now = time.monotonic()
-        cached = self._stations_cache.get(cache_key)
-        if cached and (now - cached[0]) < self.CACHE_TTL_SECONDS:
-            return cached[1]
+        self._telemetry_by_id = telemetry_map
+        self._telemetry_loaded_at = now
+        self._stations_by_id = stations_map
+        self._stations_loaded_at = now
+        if self._live_anomalies_cache is None:
+            self._live_anomalies_cache = []
+            self._anomalies_loaded_at = now
+        self._summary_cache = None
 
-        from google.cloud.firestore_v1.base_query import FieldFilter
+    def _activate_fallback_429(self) -> None:
+        now = time.monotonic()
+        self._fallback_until = now + self._cache_ttl
+        if not self._telemetry_by_id:
+            self._load_csv_fallback_dataset()
 
-        query = self.client.collection(self.STATIONS_COLLECTION)
-        if sistema:
-            query = query.where(filter=FieldFilter("sistema", "==", sistema))
+    def _ensure_telemetry_loaded(self) -> None:
+        now = time.monotonic()
+        if (
+            self._telemetry_loaded_at is not None
+            and (now - self._telemetry_loaded_at) < self._cache_ttl
+        ):
+            return
+        if self._is_fallback_active():
+            if not self._telemetry_by_id:
+                self._load_csv_fallback_dataset()
+            return
+        try:
+            loaded: dict[str, TelemetryRecord] = {}
+            for snap in self.client.collection(self.TELEMETRY_COLLECTION).stream():
+                data = snap.to_dict() or {}
+                loaded[snap.id] = TelemetryRecord(id=snap.id, **data)
+            self._telemetry_by_id = loaded
+            self._telemetry_loaded_at = time.monotonic()
+            self._summary_cache = None
+        except Exception as exc:  # noqa: BLE001
+            if _is_quota_error(exc):
+                self._activate_fallback_429()
+            else:
+                raise
 
-        stations: list[StationStatus] = []
-        for snap in query.stream():
-            data = snap.to_dict() or {}
-            if tipo_estacion and data.get("tipo_estacion") != tipo_estacion:
-                continue
-            stations.append(
-                StationStatus(
+    def _ensure_stations_loaded(self) -> None:
+        now = time.monotonic()
+        if (
+            self._stations_loaded_at is not None
+            and (now - self._stations_loaded_at) < self._cache_ttl
+        ):
+            return
+        if self._is_fallback_active():
+            if not self._stations_by_id:
+                self._load_csv_fallback_dataset()
+            return
+        try:
+            loaded: dict[str, StationStatus] = {}
+            for snap in self.client.collection(self.STATIONS_COLLECTION).stream():
+                data = snap.to_dict() or {}
+                loaded[snap.id] = StationStatus(
                     document_id=snap.id,
                     sistema=data["sistema"],
                     station_id=data["station_id"],
@@ -838,20 +869,212 @@ class FirestoreRepository(TelemetryRepository):
                     alert_reasons=list(data.get("alert_reasons", [])),
                     updated_at=data["updated_at"],
                 )
-            )
-        stations.sort(key=lambda s: (s.sistema, s.station_id))
-        self._stations_cache[cache_key] = (now, stations)
-        return stations
+            self._stations_by_id = loaded
+            self._stations_loaded_at = time.monotonic()
+        except Exception as exc:  # noqa: BLE001
+            if _is_quota_error(exc):
+                self._activate_fallback_429()
+            else:
+                raise
+
+    def _hot_update_caches(self, record: TelemetryRecord) -> None:
+        """Actualiza la cache en caliente tras un POST sin re-escanear Firestore."""
+        doc_id = record.id
+        if self._telemetry_loaded_at is not None:
+            self._telemetry_by_id[doc_id] = record
+
+        st_doc_id = build_station_doc_id(record.station_id)
+        if self._stations_loaded_at is not None:
+            existing = self._stations_by_id.get(st_doc_id)
+            if existing is None or record.fecha >= existing.last_reading.fecha:
+                self._stations_by_id[st_doc_id] = StationStatus(
+                    document_id=st_doc_id,
+                    sistema=record.sistema,
+                    station_id=record.station_id,
+                    estacion=record.estacion,
+                    tipo_estacion=record.tipo_estacion,
+                    vol_util_max_hm3=record.vol_util_max_hm3
+                    if record.vol_util_max_hm3 is not None
+                    else (existing.vol_util_max_hm3 if existing else None),
+                    last_reading=LastReading(
+                        fecha=record.fecha,
+                        ingested_at=record.ingested_at,
+                        nivel_embalse_msnm=record.nivel_embalse_msnm,
+                        volumen_util_hm3=record.volumen_util_hm3,
+                        porcentaje_llenado=record.porcentaje_llenado,
+                        caudal_ingreso_m3s=record.caudal_ingreso_m3s,
+                        caudal_descarga_m3s=record.caudal_descarga_m3s,
+                        precipitacion_mm=record.precipitacion_mm,
+                        evaporacion_mm=record.evaporacion_mm,
+                        nasa_precip_mm=record.nasa_precip_mm,
+                        nasa_temp_c=record.nasa_temp_c,
+                        nasa_tmax_c=record.nasa_tmax_c,
+                        nasa_tmin_c=record.nasa_tmin_c,
+                        nasa_rh_pct=record.nasa_rh_pct,
+                        nasa_rad_mj_m2=record.nasa_rad_mj_m2,
+                        senamhi_precip_mm=record.senamhi_precip_mm,
+                        senamhi_tmax_c=record.senamhi_tmax_c,
+                        senamhi_tmin_c=record.senamhi_tmin_c,
+                    ),
+                    is_alert=record.is_alert,
+                    alert_severity=record.alert_severity,
+                    alert_codes=record.alert_codes,
+                    alert_reasons=record.alert_reasons,
+                    updated_at=record.ingested_at,
+                )
+        self._summary_cache = None
+
+    def save_telemetry(self, payload: TelemetryIn) -> TelemetryRecord:
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        is_alert, severity, codes, reasons = evaluate_alerts(
+            porcentaje_llenado=payload.porcentaje_llenado,
+            precipitacion_mm=payload.precipitacion_mm,
+            nasa_precip_mm=payload.nasa_precip_mm,
+            senamhi_precip_mm=payload.senamhi_precip_mm,
+        )
+
+        doc_id = build_telemetry_doc_id(payload.station_id, payload.fecha)
+        record = TelemetryRecord(
+            id=doc_id,
+            ingested_at=now_iso,
+            is_alert=is_alert,
+            alert_severity=severity,
+            alert_codes=codes,
+            alert_reasons=reasons,
+            **payload.model_dump(),
+        )
+
+        with self._lock:
+            if not self._is_fallback_active():
+                try:
+                    doc_ref = self.client.collection(self.TELEMETRY_COLLECTION).document(doc_id)
+                    doc_ref.set(record.model_dump(exclude={"id"}))
+
+                    station_doc_id = build_station_doc_id(payload.station_id)
+                    station_ref = self.client.collection(self.STATIONS_COLLECTION).document(
+                        station_doc_id
+                    )
+                    cached_st = self._stations_by_id.get(station_doc_id)
+                    if cached_st is not None:
+                        existing_fecha = cached_st.last_reading.fecha
+                    else:
+                        existing_snap = station_ref.get()
+                        existing_fecha = (
+                            ((existing_snap.to_dict() or {}).get("last_reading") or {}).get("fecha")
+                            if existing_snap.exists
+                            else None
+                        )
+                    if existing_fecha is None or payload.fecha >= existing_fecha:
+                        station_payload: dict[str, Any] = {
+                            "sistema": payload.sistema,
+                            "station_id": payload.station_id,
+                            "estacion": payload.estacion,
+                            "tipo_estacion": payload.tipo_estacion,
+                            "last_reading": {
+                                "fecha": payload.fecha,
+                                "ingested_at": now_iso,
+                                "nivel_embalse_msnm": payload.nivel_embalse_msnm,
+                                "volumen_util_hm3": payload.volumen_util_hm3,
+                                "porcentaje_llenado": payload.porcentaje_llenado,
+                                "caudal_ingreso_m3s": payload.caudal_ingreso_m3s,
+                                "caudal_descarga_m3s": payload.caudal_descarga_m3s,
+                                "precipitacion_mm": payload.precipitacion_mm,
+                                "evaporacion_mm": payload.evaporacion_mm,
+                                "nasa_precip_mm": payload.nasa_precip_mm,
+                                "nasa_temp_c": payload.nasa_temp_c,
+                                "nasa_tmax_c": payload.nasa_tmax_c,
+                                "nasa_tmin_c": payload.nasa_tmin_c,
+                                "nasa_rh_pct": payload.nasa_rh_pct,
+                                "nasa_rad_mj_m2": payload.nasa_rad_mj_m2,
+                                "senamhi_precip_mm": payload.senamhi_precip_mm,
+                                "senamhi_tmax_c": payload.senamhi_tmax_c,
+                                "senamhi_tmin_c": payload.senamhi_tmin_c,
+                            },
+                            "is_alert": is_alert,
+                            "alert_severity": severity,
+                            "alert_codes": codes,
+                            "alert_reasons": reasons,
+                            "updated_at": now_iso,
+                        }
+                        if payload.vol_util_max_hm3 is not None:
+                            station_payload["vol_util_max_hm3"] = payload.vol_util_max_hm3
+                        station_ref.set(station_payload, merge=True)
+                except Exception as exc:  # noqa: BLE001
+                    if _is_quota_error(exc):
+                        self._activate_fallback_429()
+                    else:
+                        raise
+
+            self._hot_update_caches(record)
+        return record
+
+    def list_telemetry(
+        self,
+        sistema: str | None = None,
+        station_id: str | None = None,
+        tipo_estacion: str | None = None,
+        only_alerts: bool = False,
+        fecha_inicio: str | None = None,
+        fecha_fin: str | None = None,
+        limit: int = 100,
+    ) -> list[TelemetryRecord]:
+        with self._lock:
+            self._ensure_telemetry_loaded()
+            records = list(self._telemetry_by_id.values())
+
+        filtered: list[TelemetryRecord] = []
+        for rec in records:
+            if sistema and rec.sistema != sistema:
+                continue
+            if station_id and rec.station_id != station_id:
+                continue
+            if tipo_estacion and rec.tipo_estacion != tipo_estacion:
+                continue
+            if only_alerts and not rec.is_alert:
+                continue
+            if fecha_inicio and rec.fecha < fecha_inicio:
+                continue
+            if fecha_fin and rec.fecha > fecha_fin:
+                continue
+            filtered.append(rec)
+
+        filtered.sort(key=lambda r: (r.fecha, r.ingested_at), reverse=True)
+        return filtered[:limit]
+
+    def list_stations(
+        self,
+        sistema: str | None = None,
+        tipo_estacion: str | None = None,
+    ) -> list[StationStatus]:
+        with self._lock:
+            self._ensure_stations_loaded()
+            stations = list(self._stations_by_id.values())
+
+        result = [
+            s
+            for s in stations
+            if (not sistema or s.sistema == sistema)
+            and (not tipo_estacion or s.tipo_estacion == tipo_estacion)
+        ]
+        result.sort(key=lambda s: (s.sistema, s.station_id))
+        return result
 
     def get_summary(self) -> SummaryResponse:
-        now = time.monotonic()
-        if (
-            self._summary_cache
-            and (now - self._summary_cache[0]) < self.CACHE_TTL_SECONDS
-        ):
-            return self._summary_cache[1]
+        with self._lock:
+            now = time.monotonic()
+            if (
+                self._summary_cache
+                and (now - self._summary_cache[0]) < self._cache_ttl
+            ):
+                return self._summary_cache[1]
 
-        stations = self.list_stations()
+            self._ensure_stations_loaded()
+            self._ensure_telemetry_loaded()
+            stations = sorted(
+                self._stations_by_id.values(), key=lambda s: (s.sistema, s.station_id)
+            )
+            records = list(self._telemetry_by_id.values())
+
         represas_count = sum(1 for s in stations if s.tipo_estacion == "represa")
         bocatomas_count = sum(1 for s in stations if s.tipo_estacion == "bocatoma")
 
@@ -878,35 +1101,21 @@ class FirestoreRepository(TelemetryRepository):
                 "cnt_prec": 0.0,
             }
         )
-        projection = self.client.collection(self.TELEMETRY_COLLECTION).select(
-            [
-                "sistema",
-                "is_alert",
-                "alert_severity",
-                "porcentaje_llenado",
-                "caudal_descarga_m3s",
-                "precipitacion_mm",
-            ]
-        )
-        for snap in projection.stream():
-            data = snap.to_dict() or {}
-            sys_name = data.get("sistema")
-            if not sys_name:
-                continue
-            b = agg[sys_name]
+        for rec in records:
+            b = agg[rec.sistema]
             b["count"] += 1
-            if data.get("is_alert"):
+            if rec.is_alert:
                 b["alerts"] += 1
-            if data.get("alert_severity") == "CRITICA":
+            if rec.alert_severity == "CRITICA":
                 b["crit"] += 1
-            if data.get("porcentaje_llenado") is not None:
-                b["sum_fill"] += float(data["porcentaje_llenado"])
+            if rec.porcentaje_llenado is not None:
+                b["sum_fill"] += float(rec.porcentaje_llenado)
                 b["cnt_fill"] += 1
-            if data.get("caudal_descarga_m3s") is not None:
-                b["sum_out"] += float(data["caudal_descarga_m3s"])
+            if rec.caudal_descarga_m3s is not None:
+                b["sum_out"] += float(rec.caudal_descarga_m3s)
                 b["cnt_out"] += 1
-            if data.get("precipitacion_mm") is not None:
-                b["sum_prec"] += float(data["precipitacion_mm"])
+            if rec.precipitacion_mm is not None:
+                b["sum_prec"] += float(rec.precipitacion_mm)
                 b["cnt_prec"] += 1
 
         por_sistema: list[SystemSummary] = []
@@ -978,7 +1187,8 @@ class FirestoreRepository(TelemetryRepository):
             porcentaje_llenado_global=global_fill,
             por_sistema=por_sistema,
         )
-        self._summary_cache = (now, summary)
+        with self._lock:
+            self._summary_cache = (time.monotonic(), summary)
         return summary
 
     def save_live_anomaly(self, anomaly: AnomalyRecord) -> AnomalyRecord:
@@ -986,22 +1196,46 @@ class FirestoreRepository(TelemetryRepository):
             "%Y-%m-%dT%H:%M:%S.%fZ"
         )
         saved = anomaly.model_copy(update={"source": "live_api", "detected_at": now_iso})
-        self.client.collection(self.ANOMALIES_COLLECTION).document().set(
-            saved.model_dump()
-        )
+        with self._lock:
+            if not self._is_fallback_active():
+                try:
+                    self.client.collection(self.ANOMALIES_COLLECTION).document().set(
+                        saved.model_dump()
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    if _is_quota_error(exc):
+                        self._activate_fallback_429()
+                    else:
+                        raise
+            if self._live_anomalies_cache is not None:
+                self._live_anomalies_cache.insert(0, saved)
         return saved
 
     def list_live_anomalies(self, limit: int = 200) -> list[AnomalyRecord]:
-        query = (
-            self.client.collection(self.ANOMALIES_COLLECTION)
-            .order_by("detected_at", direction=self._firestore.Query.DESCENDING)
-            .limit(limit)
-        )
-        results: list[AnomalyRecord] = []
-        for snap in query.stream():
-            data = snap.to_dict() or {}
-            results.append(AnomalyRecord(**data))
-        return results
+        with self._lock:
+            now = time.monotonic()
+            if (
+                self._live_anomalies_cache is not None
+                and self._anomalies_loaded_at is not None
+                and (now - self._anomalies_loaded_at) < self._cache_ttl
+            ):
+                return self._live_anomalies_cache[:limit]
+            if self._is_fallback_active():
+                return (self._live_anomalies_cache or [])[:limit]
+            try:
+                results: list[AnomalyRecord] = []
+                for snap in self.client.collection(self.ANOMALIES_COLLECTION).stream():
+                    data = snap.to_dict() or {}
+                    results.append(AnomalyRecord(**data))
+                results.sort(key=lambda a: a.detected_at or "", reverse=True)
+                self._live_anomalies_cache = results
+                self._anomalies_loaded_at = time.monotonic()
+                return results[:limit]
+            except Exception as exc:  # noqa: BLE001
+                if _is_quota_error(exc):
+                    self._activate_fallback_429()
+                    return (self._live_anomalies_cache or [])[:limit]
+                raise
 
 
 def create_repository() -> TelemetryRepository:

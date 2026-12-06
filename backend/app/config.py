@@ -87,3 +87,25 @@ def get_firestore_project_id() -> str | None:
     """ID opcional del proyecto GCP para cliente Firestore."""
     project_id = os.environ.get("FIRESTORE_PROJECT_ID", "").strip()
     return project_id or None
+
+
+def get_firestore_cache_ttl_seconds() -> float:
+    """TTL en segundos de la cache en memoria de Firestore (default: 600 s = 10 min)."""
+    raw = os.environ.get("FIRESTORE_CACHE_TTL_SECONDS", "600").strip()
+    try:
+        val = float(raw)
+        return max(1.0, val)
+    except ValueError:
+        return 600.0
+
+
+def get_multisource_csv_path() -> Path:
+    """Ruta al dataset limpio multi-fuente (repo local o fallback dentro del contenedor backend/data/)."""
+    env_path = os.environ.get("MULTISOURCE_CSV_PATH", "").strip()
+    if env_path:
+        path = Path(env_path)
+        return path if path.is_absolute() else (PROJECT_ROOT / path)
+    repo_path = PROJECT_ROOT / "data" / "processed" / "multisource_2026_all_stations.csv"
+    if repo_path.exists():
+        return repo_path
+    return BACKEND_DIR / "data" / "multisource_2026_all_stations.csv"
